@@ -108,6 +108,15 @@ impl Signex {
             return;
         };
         if self.clicks_run_end(at, anchor) {
+            // Confirming a via just placed by Ctrl+Shift+scroll keeps routing
+            // alive on the target layer (Altium pattern); a later click on the
+            // run's end still finishes it.
+            if session.anchor_via_point == Some((session.points.len(), false)) {
+                if let Some(session) = self.own_board_tool_mut() {
+                    session.anchor_via_point = Some((session.points.len(), true));
+                }
+                return;
+            }
             // A second click on the run's end finishes the run.
             self.set_route(Vec::new(), None);
             return;
@@ -153,10 +162,11 @@ impl Signex {
         }
     }
 
-    fn set_route(&mut self, points: Vec<Point>, style: Option<TrackStyle>) {
+    pub(super) fn set_route(&mut self, points: Vec<Point>, style: Option<TrackStyle>) {
         if let Some(session) = self.own_board_tool_mut() {
             session.points = points;
             session.route = style;
+            session.anchor_via_point = None;
         }
     }
 

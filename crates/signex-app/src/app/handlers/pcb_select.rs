@@ -131,6 +131,10 @@ impl Signex {
                 self.end_pcb_carry();
                 self.close_context_menu_on_press()
             }
+            PcbCanvasMsg::LayerWheelScrolled { at, up } => {
+                self.board_layer_wheel_scrolled(at, up);
+                Task::none()
+            }
         }
     }
 

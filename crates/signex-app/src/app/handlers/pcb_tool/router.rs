@@ -35,6 +35,20 @@ use crate::app::Signex;
 use crate::app::pcb_tools::BoardPlaceTool;
 use crate::app::state::pcb_edit::CheckedStep;
 
+/// A via placed at the route's current anchor by a layer-switch scroll before
+/// any leg is routed on the new layer. Scrolling again at the same anchor
+/// updates its span (or removes it on returning to `from_layer`) so multiple
+/// notches never stack duplicate vias. `confirmed` tracks whether the user
+/// already clicked on the via so the first click confirms it and keeps routing,
+/// while a second click on the same point ends the route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchorVia {
+    pub via_id: Uuid,
+    pub from_layer: CopperLayer,
+    pub point_count: usize,
+    pub confirmed: bool,
+}
+
 /// The route being drawn: its legs not yet on the board, the rules they
 /// keep (read once when the route starts) and the board revision they were
 /// last checked against.
@@ -59,6 +73,8 @@ pub struct RouterState {
     /// Gloss while routing (#3498): the rules the tracks were laid with
     /// and the glossed copy drawn; the draft itself is never glossed.
     pub gloss: RouteGlossState,
+    /// Layer-change via placed at the current anchor via Ctrl+Shift+scroll.
+    pub anchor_via: Option<AnchorVia>,
 }
 
 /// The nets of a pair or bus route and the tracks they run in. The centre
@@ -128,6 +144,23 @@ impl Signex {
             return;
         };
         if self.clicks_run_end(at, anchor) {
+            // Confirming a via just placed by Ctrl+Shift+scroll keeps routing
+            // alive on the target layer (Altium pattern); a later click on the
+            // route's end still finishes it.
+            let confirming_via = self.own_board_tool().is_some_and(|session| {
+                let count = session.points.len();
+                session
+                    .router
+                    .as_ref()
+                    .and_then(|r| r.anchor_via)
+                    .is_some_and(|av| av.point_count == count && !av.confirmed)
+            });
+            if confirming_via {
+                if let Some(av) = self.own_router_mut().and_then(|r| r.anchor_via.as_mut()) {
+                    av.confirmed = true;
+                }
+                return;
+            }
             // A second click on the route's end finishes it.
             self.end_route_shape();
             return;
@@ -211,6 +244,7 @@ impl Signex {
                     router.gloss.record(&leg, corner.mode);
                     router.draft.add(leg);
                 }
+                router.anchor_via = None;
                 router.refused = false;
                 router.joined.extend(joined.as_ref().map(|(join, _)| *join));
                 router
@@ -290,6 +324,7 @@ impl Signex {
                 joined: Vec::new(),
                 joined_lines: Vec::new(),
                 gloss: RouteGlossState::default(),
+                anchor_via: None,
             });
         }
     }

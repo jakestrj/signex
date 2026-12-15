@@ -32,7 +32,22 @@ impl Signex {
             self.start_route(at, layer);
             return;
         };
-        if !self.clicks_run_end(at, anchor) {
+        if self.clicks_run_end(at, anchor) {
+            let confirming_via = self.own_board_tool().is_some_and(|session| {
+                let count = session.points.len();
+                session
+                    .router
+                    .as_ref()
+                    .and_then(|r| r.anchor_via)
+                    .is_some_and(|av| av.point_count == count && !av.confirmed)
+            });
+            if confirming_via {
+                if let Some(av) = self.own_router_mut().and_then(|r| r.anchor_via.as_mut()) {
+                    av.confirmed = true;
+                }
+                return;
+            }
+        } else {
             let Some((board, session)) = self.active_pcb().zip(self.own_board_tool()) else {
                 return;
             };
@@ -55,6 +70,7 @@ impl Signex {
                     // Glossed when it lands, with no drawn copy (#3498).
                     router.gloss.record(&leg, corner.mode);
                     router.draft.add(leg);
+                    router.anchor_via = None;
                 }
             }
         }
@@ -62,9 +78,13 @@ impl Signex {
         self.end_route_shape();
     }
 
-    /// The straight legs from the start to the pointer, drawn into
-    /// `preview`.
+    /// The route so far and the straight legs from the anchor to the pointer,
+    /// drawn into `preview`.
     pub(super) fn quick_route_preview(&self, session: &BoardToolSession, preview: &mut PcbBoard) {
+        if let Some(router) = session.router.as_ref() {
+            preview.segments.extend(router.draft.tracks.iter().cloned());
+            preview.vias.extend(router.draft.vias.iter().cloned());
+        }
         let (Some(anchor), Some(cursor), Some(layer)) = (
             session.points.last().copied(),
             session.cursor,

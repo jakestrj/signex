@@ -84,8 +84,14 @@ pub struct PcbCanvasState {
     /// Ctrl/Cmd held, tracked from `ModifiersChanged` (mouse events carry no
     /// modifiers); keeps a modified scroll zooming under "Two-finger scroll pans".
     zoom_modifier: bool,
-    /// Shift held; Shift+wheel pans sideways in "Mouse wheel: Scroll" mode.
+    /// Shift held; Shift+wheel pans sideways in "Mouse wheel: Scroll" mode,
+    /// and Ctrl+Shift+wheel steps signal layers (with a via mid-route).
     shift_held: bool,
+    /// Alt held; keeps Ctrl+Alt+Shift+wheel from firing the layer switch.
+    alt_held: bool,
+    /// Accumulated pixel scroll delta while Ctrl+Shift is held, so high-res
+    /// touchpads fire one layer switch per 50 px notch.
+    layer_wheel_px: f32,
     /// Left-button click / box gesture in flight.
     gesture: gesture::Gesture,
     /// A press a board fit made stale; its release is dropped too (#3848).
@@ -93,6 +99,51 @@ pub struct PcbCanvasState {
     /// The hover place, once a frame (#3946): in the canvas, so a report
     /// after a pan or a zoom names the board point under it then.
     hover: crate::hover_hold::HoverHold<iced::Point, Message>,
+}
+
+const LAYER_WHEEL_PX_PER_NOTCH: f32 = 50.0;
+
+impl PcbCanvasState {
+    /// Turn a Ctrl+Shift+wheel delta into one discrete layer step: `Some(true)`
+    /// for wheel up (toward an upper layer), `Some(false)` for wheel down
+    /// (toward a lower layer), `None` until enough pixel travel accumulates.
+    /// Reads `y` first, falling back to `x` because Shift+wheel converts
+    /// vertical scroll to horizontal on some platforms (e.g. macOS).
+    fn consume_layer_wheel(&mut self, delta: &mouse::ScrollDelta) -> Option<bool> {
+        let axis = |x: f32, y: f32| {
+            if y.is_finite() && y != 0.0 {
+                y
+            } else if x.is_finite() && x != 0.0 {
+                x
+            } else {
+                0.0
+            }
+        };
+        match *delta {
+            mouse::ScrollDelta::Lines { x, y } => {
+                self.layer_wheel_px = 0.0;
+                let d = axis(x, y);
+                (d != 0.0).then_some(d > 0.0)
+            }
+            mouse::ScrollDelta::Pixels { x, y } => {
+                let d = axis(x, y);
+                if d == 0.0 {
+                    return None;
+                }
+                if self.layer_wheel_px != 0.0 && self.layer_wheel_px.signum() != d.signum() {
+                    self.layer_wheel_px = 0.0;
+                }
+                self.layer_wheel_px += d;
+                if self.layer_wheel_px.abs() >= LAYER_WHEEL_PX_PER_NOTCH {
+                    let up = self.layer_wheel_px > 0.0;
+                    self.layer_wheel_px = 0.0;
+                    Some(up)
+                } else {
+                    None
+                }
+            }
+        }
+    }
 }
 
 pub struct PcbCanvas {
@@ -711,6 +762,18 @@ impl PcbCanvas {
         if let Event::Window(iced::window::Event::Unfocused) = event {
             state.zoom_modifier = false;
             state.shift_held = false;
+            state.alt_held = false;
+            state.layer_wheel_px = 0.0;
+        }
+        // Track modifiers before `gesture.handle` so a carrying drag's early
+        // return cannot leave stale modifier flags behind.
+        if let Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods)) = event {
+            state.zoom_modifier = mods.command() || mods.control();
+            state.shift_held = mods.shift();
+            state.alt_held = mods.alt();
+            if !(state.zoom_modifier && state.shift_held && !state.alt_held) {
+                state.layer_wheel_px = 0.0;
+            }
         }
 
         if self.selectable
@@ -720,11 +783,24 @@ impl PcbCanvas {
         }
 
         match event {
-            Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods)) => {
-                state.zoom_modifier = mods.command() || mods.control();
-                state.shift_held = mods.shift();
-            }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if self.selectable
+                    && state.zoom_modifier
+                    && state.shift_held
+                    && !state.alt_held
+                    && let Some(cursor_pos) = cursor.position_in(bounds)
+                {
+                    if let Some(up) = state.consume_layer_wheel(delta) {
+                        let at = self.screen_to_world(cursor_pos, bounds);
+                        return Some(
+                            canvas::Action::publish(Message::PcbCanvas(
+                                PcbCanvasMsg::LayerWheelScrolled { at, up },
+                            ))
+                            .and_capture(),
+                        );
+                    }
+                    return Some(canvas::Action::capture());
+                }
                 let intent = crate::canvas::wheel_intent(
                     delta,
                     50.0,

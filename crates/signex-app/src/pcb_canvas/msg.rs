@@ -47,6 +47,10 @@ pub enum PcbCanvasMsg {
     FootprintDropped { from: Point, to: Point },
     /// The pointer left the canvas mid-drag: nothing moves.
     FootprintDragCancelled,
+    /// Ctrl+Shift+mouse wheel over the board: step to the upper (`up: true`)
+    /// or lower (`up: false`) signal layer; while routing, commit the leg to
+    /// `at`, add a via, and continue routing on the new layer.
+    LayerWheelScrolled { at: Point, up: bool },
 }
 
 /// The key that, held during a footprint drag, leaves the tracks in place.

@@ -250,6 +250,7 @@ impl Signex {
             .or_default();
         edit(view, layers);
         settle(view, layers);
+        self.sync_anchor_via_to_active_layer(&path);
         self.redraw_pcb_view_of(&path);
         self.refresh_panel_ctx();
     }

@@ -119,6 +119,20 @@ fn tool_line(i18n: &I18n, tool: BoardPlaceTool, why: String) -> String {
     t!(i18n, ids::PCB_ROUTE_REFUSED, "tool" => tool, "why" => why).into_string()
 }
 
+/// Why a standalone via at the route's anchor may not be placed: a pad of
+/// another net on its span.
+pub(super) fn via_other_net_refusal(
+    i18n: &I18n,
+    board: &PcbBoard,
+    via: &Via,
+    net: u32,
+    tool: BoardPlaceTool,
+) -> Option<String> {
+    let (pad, route_net) = start_via_conflict(board, Some(via), net)?;
+    let why = other_net_why(i18n, board, &pad, route_net);
+    Some(tool_line(i18n, tool, why))
+}
+
 /// The pad of another net a layer-change via at a leg's anchor would reach.
 fn start_via_conflict(board: &PcbBoard, start: Option<&Via>, net: u32) -> Option<(PadAt, u32)> {
     match via_pad_end(board, start?, net) {

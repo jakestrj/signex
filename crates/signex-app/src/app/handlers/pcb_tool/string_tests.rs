@@ -23,6 +23,7 @@ fn arm_string(app: &mut Signex, path: &Path) {
         cursor: None,
         route: None,
         router: None,
+        anchor_via_point: None,
         paused: None,
         note: None,
     });

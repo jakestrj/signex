@@ -657,3 +657,72 @@ fn a_tool_click_held_while_the_view_moves_lands_where_its_ghost_is() {
     };
     assert_eq!(at, ghost);
 }
+
+#[test]
+fn ctrl_shift_wheel_emits_layer_wheel_scrolled_without_zooming() {
+    let mut rig = rig();
+    let before = rig.canvas.live_camera();
+    rig.mods(Modifiers::CTRL | Modifiers::SHIFT);
+
+    let down = rig.send(
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        }),
+        at(120.0, 90.0),
+    );
+    assert_eq!(
+        down,
+        Some(PcbCanvasMsg::LayerWheelScrolled {
+            at: rig.world(120.0, 90.0),
+            up: false,
+        })
+    );
+    assert_eq!(rig.canvas.live_camera(), before, "does not zoom or pan");
+
+    // Shift-converted horizontal delta (e.g. macOS) also triggers.
+    let up = rig.send(
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 1.0, y: 0.0 },
+        }),
+        at(120.0, 90.0),
+    );
+    assert_eq!(
+        up,
+        Some(PcbCanvasMsg::LayerWheelScrolled {
+            at: rig.world(120.0, 90.0),
+            up: true,
+        })
+    );
+    assert_eq!(rig.canvas.live_camera(), before, "still no zoom or pan");
+}
+
+#[test]
+fn ctrl_shift_pixel_wheel_accumulates_to_one_notch() {
+    let mut rig = rig();
+    let before = rig.canvas.live_camera();
+    rig.mods(Modifiers::CTRL | Modifiers::SHIFT);
+
+    let first = rig.send(
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -30.0 },
+        }),
+        at(100.0, 80.0),
+    );
+    assert_eq!(first, None, "under one notch: captured without firing");
+    assert_eq!(rig.canvas.live_camera(), before, "captured, no zoom");
+
+    let second = rig.send(
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -25.0 },
+        }),
+        at(100.0, 80.0),
+    );
+    assert_eq!(
+        second,
+        Some(PcbCanvasMsg::LayerWheelScrolled {
+            at: rig.world(100.0, 80.0),
+            up: false,
+        })
+    );
+    assert_eq!(rig.canvas.live_camera(), before);
+}

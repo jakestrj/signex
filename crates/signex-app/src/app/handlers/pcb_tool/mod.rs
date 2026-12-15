@@ -45,6 +45,7 @@ mod quick;
 mod route;
 mod route_end;
 mod route_gloss;
+mod route_layer_wheel;
 mod route_loops;
 mod route_options;
 mod route_order;
@@ -110,6 +111,8 @@ mod pour_tests;
 #[cfg(test)]
 mod route_gloss_tests;
 #[cfg(test)]
+mod route_layer_wheel_tests;
+#[cfg(test)]
 mod route_options_tests;
 #[cfg(test)]
 mod route_order_tests;
@@ -152,6 +155,11 @@ pub struct BoardToolSession {
     pub route: Option<draw::TrackStyle>,
     /// The route of a routing tool not yet on the board, and its rules.
     pub router: Option<RouterState>,
+    /// `(points.len(), confirmed)` at which the Track tool already placed a
+    /// layer-switch via at the current anchor via Ctrl+Shift+scroll, so further
+    /// notches before moving do not stack duplicate vias and a confirming click
+    /// at the via keeps routing alive.
+    pub anchor_via_point: Option<(usize, bool)>,
     /// Tab paused placing for the values to be edited in Properties (#2393);
     /// what Esc puts back.
     pub paused: Option<PlacementPause>,
@@ -240,6 +248,7 @@ impl Signex {
             cursor: None,
             route: None,
             router: None,
+            anchor_via_point: None,
             paused: None,
             note: None,
         });
@@ -324,6 +333,7 @@ impl Signex {
             session.points.clear();
             session.route = None;
             session.router = None;
+            session.anchor_via_point = None;
         }
         // The route ended: its overrides go with it (#3497).
         self.interaction_state.route_page.end_route();
