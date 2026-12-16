@@ -4,7 +4,7 @@
 //! The track is replaced in one undo step.
 
 use pcb_geom::route::{ClearanceRule, NewCopper, RouteWorld, accordion, accordion_room};
-use pcb_geom::{PointNm, layer_mask, mm_to_nm, net_routed_length_mm};
+use pcb_geom::{PointNm, layer_mask, mm_to_nm, net_matched_length_mm};
 use signex_types::pcb::{PcbBoard, Segment};
 use uuid::Uuid;
 
@@ -168,7 +168,7 @@ pub fn tune_nets(
 /// not.
 fn shortfall_nm(board: &PcbBoard, net: u32, target_mm: f64) -> Result<i64, TuneRefusal> {
     use TuneRefusal::Unrepresentable;
-    let current_mm = net_routed_length_mm(board, net).ok_or(Unrepresentable)?;
+    let current_mm = net_matched_length_mm(board, net).ok_or(Unrepresentable)?;
     let nm = |mm: f64| mm_to_nm(mm, "length").map_err(|_| Unrepresentable);
     let extra = nm(target_mm)? - nm(current_mm)?;
     if extra <= 0 {

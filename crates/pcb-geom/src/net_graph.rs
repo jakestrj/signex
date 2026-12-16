@@ -121,6 +121,54 @@ pub fn end_contacts(board: &PcbBoard, net: u32, route: &BTreeSet<ItemRef>) -> Ve
     found
 }
 
+/// Connected routed copper (`Track`, `Arc`, `Via`) reachable from `seeds` on
+/// their nets without crossing pads. Empty if no seed belongs to a net or its
+/// net graph cannot be built.
+pub fn connected_copper_items(board: &PcbBoard, seeds: &[ItemRef]) -> Vec<ItemRef> {
+    let nets: BTreeSet<u32> = seeds
+        .iter()
+        .filter_map(|&item| crate::net_length::item_net(board, item))
+        .filter(|&net| net != 0)
+        .collect();
+    if nets.is_empty() {
+        return Vec::new();
+    }
+    let Some(g) = net_graph(board, &nets) else {
+        return Vec::new();
+    };
+    g.connected_copper(seeds)
+}
+
+/// Physical connection reachable from `seeds` on their nets (connected tracks,
+/// arcs, and vias plus touching endpoint pads).
+pub fn physical_connection_items(board: &PcbBoard, seeds: &[ItemRef]) -> Vec<ItemRef> {
+    let nets: BTreeSet<u32> = seeds
+        .iter()
+        .filter_map(|&item| crate::net_length::item_net(board, item))
+        .filter(|&net| net != 0)
+        .collect();
+    if nets.is_empty() {
+        return Vec::new();
+    }
+    let Some(g) = net_graph(board, &nets) else {
+        return Vec::new();
+    };
+    g.physical_connection(seeds)
+}
+
+/// Contiguous same-layer `Track` / `Arc` chain containing `seed`, stopping at
+/// pads, vias, and T-junctions.
+pub fn trace_chain_items(board: &PcbBoard, seed: ItemRef) -> Vec<ItemRef> {
+    let Some(net) = crate::net_length::item_net(board, seed).filter(|&n| n != 0) else {
+        return vec![seed];
+    };
+    let Some(g) = net_graph(board, &BTreeSet::from([net])) else {
+        return vec![seed];
+    };
+    let chain = g.trace_chain(seed);
+    if chain.is_empty() { vec![seed] } else { chain }
+}
+
 /// Whether every item of `nets` on both boards is in the same island on
 /// each, both ways: none comes loose and no two islands join (#3498, gloss
 /// while routing). Each board's pours join through their own fill,
@@ -571,6 +619,119 @@ impl NetGraph {
     /// The node of `item`, when it is copper of the graph's nets.
     pub fn index_of(&self, item: ItemRef) -> Option<usize> {
         self.by_item.get(&item).copied()
+    }
+
+    /// Connected routed copper (`Track`, `Arc`, `Via`) reachable from `seeds`
+    /// on the same net without crossing through pads. When a seed is itself a
+    /// pad, traversal starts from its touching tracks/arcs/vias (stopping at
+    /// any other pad).
+    pub fn connected_copper(&self, seeds: &[ItemRef]) -> Vec<ItemRef> {
+        self.walk_connection(seeds, false)
+    }
+
+    /// Physical connection reachable from `seeds`: the connected tracks, arcs,
+    /// and vias plus any endpoint pads touched along the branch.
+    pub fn physical_connection(&self, seeds: &[ItemRef]) -> Vec<ItemRef> {
+        self.walk_connection(seeds, true)
+    }
+
+    fn walk_connection(&self, seeds: &[ItemRef], include_pads: bool) -> Vec<ItemRef> {
+        use std::collections::VecDeque;
+        let mut visited = vec![false; self.nodes.len()];
+        let mut queue = VecDeque::new();
+        let mut result = BTreeSet::new();
+
+        for &seed in seeds {
+            if let Some(idx) = self.index_of(seed) {
+                visited[idx] = true;
+                if self.nodes[idx].kind == NodeKind::Pad {
+                    if include_pads {
+                        result.insert(self.nodes[idx].item);
+                    }
+                    for &n in &self.neighbours[idx] {
+                        if !visited[n] && self.nodes[n].kind != NodeKind::Pad {
+                            visited[n] = true;
+                            queue.push_back(n);
+                        }
+                    }
+                } else {
+                    queue.push_back(idx);
+                }
+            }
+        }
+
+        while let Some(u) = queue.pop_front() {
+            let node = &self.nodes[u];
+            if node.kind != NodeKind::Pad || include_pads {
+                result.insert(node.item);
+            }
+            if node.kind == NodeKind::Pad {
+                continue;
+            }
+            for &v in &self.neighbours[u] {
+                if visited[v] {
+                    continue;
+                }
+                visited[v] = true;
+                if self.nodes[v].kind == NodeKind::Pad {
+                    if include_pads {
+                        result.insert(self.nodes[v].item);
+                    }
+                } else {
+                    queue.push_back(v);
+                }
+            }
+        }
+        result.into_iter().collect()
+    }
+
+    /// Contiguous same-layer `Track` / `Arc` chain containing `seed`, stopping
+    /// at pads, vias, and T-junctions (where more than two same-layer
+    /// track/arc neighbours meet).
+    pub fn trace_chain(&self, seed: ItemRef) -> Vec<ItemRef> {
+        use std::collections::VecDeque;
+        let Some(start) = self.index_of(seed) else {
+            return Vec::new();
+        };
+        let is_trace = |idx: usize| matches!(self.nodes[idx].kind, NodeKind::Track | NodeKind::Arc);
+        if !is_trace(start) {
+            return vec![seed];
+        }
+        let layer_of = |idx: usize| -> u32 {
+            self.nodes[idx]
+                .pieces
+                .iter()
+                .fold(0u32, |acc, (l, _)| acc | *l)
+        };
+        let target_layer = layer_of(start);
+        let same_layer_traces = |idx: usize| -> Vec<usize> {
+            self.neighbours[idx]
+                .iter()
+                .copied()
+                .filter(|&n| is_trace(n) && (layer_of(n) & target_layer) != 0)
+                .collect()
+        };
+        let mut visited = BTreeSet::from([start]);
+        let mut queue = VecDeque::from([start]);
+        while let Some(u) = queue.pop_front() {
+            let traces = same_layer_traces(u);
+            // Stop walking through a T-junction (degree > 2) or a node that
+            // touches a pad/via on the non-start side.
+            if u != start
+                && (traces.len() > 2
+                    || self.neighbours[u]
+                        .iter()
+                        .any(|&n| matches!(self.nodes[n].kind, NodeKind::Pad | NodeKind::Via)))
+            {
+                continue;
+            }
+            for v in traces {
+                if visited.insert(v) {
+                    queue.push_back(v);
+                }
+            }
+        }
+        visited.into_iter().map(|i| self.nodes[i].item).collect()
     }
 
     /// Whether any of the nodes `set` overlaps copper of no net or copper

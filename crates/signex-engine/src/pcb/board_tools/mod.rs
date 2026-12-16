@@ -16,6 +16,7 @@ mod pad_rings;
 mod ring_live;
 mod stitch;
 mod teardrop;
+mod unroute;
 
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,9 @@ pub use pad_rings::{
 pub(crate) use ring_live::restore_touched_rings;
 pub use stitch::{DEFAULT_STITCH_PITCH_MM, StitchArea, default_stitch_pitch_mm, stitch_vias};
 pub use teardrop::{add_teardrops, remove_teardrops};
+pub use unroute::{
+    unroute_all, unroute_component, unroute_connection, unroute_net, unroute_room, unroute_selected,
+};
 
 use super::command::BoardCommand;
 use super::placement::PlacementRefusal;
@@ -66,6 +70,8 @@ pub enum ToolRefusal {
         "no corner of the selected routes can be cut without breaking the clearance or leaving copper of its net loose"
     )]
     NothingToGloss,
+    #[error("there is no routed copper to unroute")]
+    NothingToUnroute,
     #[error("{0} is already a keepout")]
     AlreadyKeepout(String),
     #[error("{0} of the selected lines carry a net: only lines on no net become a keepout")]

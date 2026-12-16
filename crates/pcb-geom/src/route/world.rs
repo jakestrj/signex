@@ -375,6 +375,53 @@ impl<'a> RouteWorld<'a> {
         self.index.keepouts.iter().any(|k| k.forbids(new))
     }
 
+    /// Shapes of all copper obstacles and keepout zones that conflict with
+    /// `new` (clearance violation or forbidden keepout). Used to highlight the
+    /// offending obstacle when an interactive routing leg is blocked.
+    pub fn conflict_shapes(&self, new: &NewCopper) -> Vec<Shape> {
+        let mut out = Vec::new();
+        for k in &self.index.keepouts {
+            if k.forbids(new) && k.polygon.len() >= 3 {
+                out.push(Shape::Polygon {
+                    ring: k.polygon.clone().into(),
+                    radius: 0,
+                });
+            }
+        }
+        let candidate = new.as_item();
+        let cand_aabb = new.shape.aabb();
+        let reach = self.clearance(&candidate, &candidate).max(self.reach);
+        let near = cand_aabb.inflate(reach);
+        let has_overrides = !self.net_overrides.is_empty();
+        for slot in self
+            .index
+            .tree
+            .locate_in_envelope_intersecting(&envelope_of(&near))
+        {
+            if slot.layers & new.layers == 0 {
+                continue;
+            }
+            let other_net = if has_overrides {
+                self.effective_net(slot.index)
+            } else {
+                slot.net
+            };
+            if self.is_kin(new.net, other_net) {
+                continue;
+            }
+            let other = &self.index.items[slot.index];
+            let required = self.clearance_with_net(&candidate, other, other_net);
+            let other_aabb = self.index.aabbs[slot.index];
+            if !cand_aabb.inflate(required.max(0)).intersects(&other_aabb) {
+                continue;
+            }
+            if new.shape.violates_clearance(&other.shape, required) {
+                out.push(other.shape.clone());
+            }
+        }
+        out
+    }
+
     /// The clearance `a` and `b` need, by the caller's rule.
     #[inline]
     pub(super) fn clearance(&self, a: &CopperItem, b: &CopperItem) -> i64 {

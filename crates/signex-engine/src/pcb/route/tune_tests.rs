@@ -170,3 +170,36 @@ fn net_tuning_passes_over_a_locked_track_and_the_meander_is_unlocked() {
         "the locked track stays as it was"
     );
 }
+
+#[test]
+fn tuning_counts_via_barrel_z_length() {
+    // 10 mm on TopCopper + through via (1.6 mm barrel) + 10 mm on BottomCopper
+    // has matched length 21.6 mm, so targeting 21.0 mm is already long enough.
+    let mut top = track(TRACK, (0.0, 0.0), (10.0, 0.0), 1);
+    top["layer"] = serde_json::json!("TopCopper");
+    let mut bot = track(14, (10.0, 0.0), (20.0, 0.0), 1);
+    bot["layer"] = serde_json::json!("BottomCopper");
+    let mut board = board(Vec::new(), vec![top, bot]);
+    board.thickness = 1.6;
+    board.vias.push(
+        serde_json::from_value(serde_json::json!({
+            "uuid": Uuid::from_u128(99),
+            "position": {"x": 10.0, "y": 0.0},
+            "diameter": 0.6,
+            "drill": 0.3,
+            "layers": ["TopCopper", "BottomCopper"],
+            "net": 1
+        }))
+        .unwrap(),
+    );
+    let rules = DrcRules::for_board(&board, &[]).unwrap();
+    match tune_whole_net(&board, &rules, 1, 21.0) {
+        Err(TuneRefusal::LongEnough { current_mm }) => {
+            assert!(
+                current_mm > 21.4 && current_mm < 21.7,
+                "expected ~21.55 mm (20 mm copper + via barrel Z), got {current_mm}"
+            );
+        }
+        other => panic!("expected LongEnough, got {other:?}"),
+    }
+}

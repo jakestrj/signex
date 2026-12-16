@@ -7,7 +7,7 @@
 use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 
-use pcb_geom::net_routed_length_mm;
+use pcb_geom::net_matched_length_mm;
 use signex_types::net_class::{NetClass, first_matching_class};
 use signex_types::pcb::PcbBoard;
 use uuid::Uuid;
@@ -231,7 +231,7 @@ pub fn tune_pair(
     meander: &Meander,
     ids: impl FnMut() -> Uuid,
 ) -> Result<(Vec<BoardCommand>, PairTuned), TuneRefusal> {
-    let length = |net| net_routed_length_mm(board, net).ok_or(TuneRefusal::Unrepresentable);
+    let length = |net| net_matched_length_mm(board, net).ok_or(TuneRefusal::Unrepresentable);
     let (positive, negative) = (length(pair.positive)?, length(pair.negative)?);
     let (short, target) = if positive < negative {
         (pair.positive, negative)
