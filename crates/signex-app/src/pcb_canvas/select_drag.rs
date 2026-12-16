@@ -156,7 +156,12 @@ impl PcbSelectionState {
                 zone: zone.uuid,
                 kind,
             };
-            filter.allows(item).then_some(zone.outline.as_slice())
+            (self
+                .view
+                .shows_object(signex_renderer::pcb::zone_object(zone))
+                && self.view.shows_any(std::slice::from_ref(&zone.layer))
+                && filter.allows(item))
+            .then_some(zone.outline.as_slice())
         });
         // Hidden rooms (#2693) are not grabbed: a press there starts a box.
         let rooms_shown = self
@@ -167,6 +172,9 @@ impl PcbSelectionState {
             .map(|room| room.outline.corners())
             .collect();
         // A text frame is picked inside its box too, so it drags from there.
+        let texts_shown = self
+            .view
+            .shows_object(signex_renderer::pcb::BoardObject::Texts);
         boxes.extend(board.graphics.iter().filter_map(|graphic| {
             let frame = BoardGraphicKind::TextFrame;
             let item = ItemRef::Graphic {
@@ -174,8 +182,11 @@ impl PcbSelectionState {
                 kind: pcb_geom::PickKind::of_graphic(frame),
             };
             let (a, b) = (graphic.start?, graphic.end?);
-            (graphic.graphic_type == frame.token() && filter.allows(item))
-                .then(|| vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y)])
+            (graphic.graphic_type == frame.token()
+                && texts_shown
+                && self.view.shows_any(std::slice::from_ref(&graphic.layer))
+                && filter.allows(item))
+            .then(|| vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y)])
         }));
         let rings = zones.chain(boxes.iter().map(Vec::as_slice));
         shapes.extend(rings.filter_map(area_shape));

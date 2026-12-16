@@ -574,7 +574,7 @@ impl PcbSelectionState {
 impl PcbSelectionState {
     /// `index` without the items on a layer the view hides.
     fn without_hidden(&self, index: BoardIndex, board: &PcbBoard) -> BoardIndex {
-        if !self.view.has_hidden() && !self.view.hides_objects() {
+        if !self.view.has_hidden() && !self.view.single_layer() && !self.view.hides_objects() {
             return index;
         }
         let hidden = hidden_items(board, &self.view);
@@ -879,6 +879,65 @@ mod tests {
         assert!(state.click(&board, on_bottom, 0.1, ClickMode::Replace));
     }
 
+    /// Single-layer mode (Shift+S) filters selection, hover, marquee and grab
+    /// to the active layer even when no individual layer eye is toggled off.
+    #[test]
+    fn single_layer_mode_blocks_picking_items_on_other_layers() {
+        use signex_types::pcb_layer::{CopperLayer, PcbLayer, TechnicalLayer};
+        let board = two_layer_board();
+        let on_top = Point::new(2.0, 0.0);
+        let on_bottom = Point::new(2.0, 3.0);
+        let mut state = PcbSelectionState::default();
+        state.sync(None, 1);
+
+        // Select the bottom track while all layers are visible.
+        assert!(state.click(&board, on_bottom, 0.1, ClickMode::Replace));
+        assert_eq!(state.selection().len(), 1);
+
+        // Toggle single-layer mode on with TopCopper active (no layers hidden).
+        let mut view = PcbLayerView::default();
+        view.set_active(PcbLayer::Copper(CopperLayer::Top));
+        view.toggle_single_layer();
+        assert!(!view.has_hidden());
+        state.set_view(&view);
+
+        // Bottom track can no longer be hovered, clicked, or box-selected,
+        // and the previous selection on BottomCopper is dropped.
+        assert!(
+            !state.hover_at(&board, on_bottom, 0.1),
+            "no hover off active layer"
+        );
+        assert!(
+            state.selection().is_empty(),
+            "single-layer drops off-layer selection"
+        );
+        assert!(!state.click(&board, on_bottom, 0.1, ClickMode::Replace));
+        assert!(!state.box_select(
+            &board,
+            Point::new(-1.0, 2.0),
+            Point::new(6.0, 4.0),
+            ClickMode::Replace,
+            0.0
+        ));
+        // Top track is still selectable.
+        assert!(state.click(&board, on_top, 0.1, ClickMode::Replace));
+        assert_eq!(state.selection().len(), 1);
+
+        // Switching active layer to a non-copper layer (e.g. BottomCourtyard)
+        // drops copper selection and prevents picking copper tracks.
+        view.set_active(PcbLayer::Technical(TechnicalLayer::CourtyardBottom));
+        state.set_view(&view);
+        assert!(!state.hover_at(&board, on_top, 0.1));
+        assert!(state.selection().is_empty());
+        assert!(!state.click(&board, on_top, 0.1, ClickMode::Replace));
+        assert!(!state.click(&board, on_bottom, 0.1, ClickMode::Replace));
+
+        // Turning single-layer mode off restores selection on all layers.
+        view.toggle_single_layer();
+        state.set_view(&view);
+        assert!(state.click(&board, on_bottom, 0.1, ClickMode::Replace));
+    }
+
     /// #2363: a kind the View Options hide is not picked, on any layer, and
     /// can be picked again once shown.
     #[test]
@@ -1101,6 +1160,17 @@ mod tests {
         // A click in the hole is a click on empty board: it clears.
         assert!(state.click(&board, in_hole, 0.1, ClickMode::Replace));
         assert!(state.selection().is_empty());
+
+        // In single-layer mode on another layer, the zone is neither
+        // selectable nor present in drag grab shapes.
+        use signex_types::pcb_layer::{CopperLayer, PcbLayer};
+        let mut view = PcbLayerView::default();
+        view.set_active(PcbLayer::Copper(CopperLayer::Bottom));
+        view.toggle_single_layer();
+        state.set_view(&view);
+        assert!(!state.click(&board, Point::new(12.0, 12.0), 0.1, ClickMode::Replace));
+        let (_, grab) = state.paint(&board, None);
+        assert!(grab.is_empty(), "off-layer zone must not be in grab shapes");
     }
 
     /// A paint that changes neither the index nor the selection shares the
