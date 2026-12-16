@@ -107,16 +107,11 @@ impl Signex {
             self.set_route(vec![at], Some(style));
             return;
         };
+        if let Some(pending) = session.pending_via {
+            self.track_place_pending_via(at, pending);
+            return;
+        }
         if self.clicks_run_end(at, anchor) {
-            // Confirming a via just placed by Ctrl+Shift+scroll keeps routing
-            // alive on the target layer (Altium pattern); a later click on the
-            // run's end still finishes it.
-            if session.anchor_via_point == Some((session.points.len(), false)) {
-                if let Some(session) = self.own_board_tool_mut() {
-                    session.anchor_via_point = Some((session.points.len(), true));
-                }
-                return;
-            }
             // A second click on the run's end finishes the run.
             self.set_route(Vec::new(), None);
             return;
@@ -166,7 +161,7 @@ impl Signex {
         if let Some(session) = self.own_board_tool_mut() {
             session.points = points;
             session.route = style;
-            session.anchor_via_point = None;
+            session.pending_via = None;
         }
     }
 
@@ -179,6 +174,10 @@ impl Signex {
         cursor: Point,
         preview: &mut PcbBoard,
     ) {
+        if let Some(pending) = session.pending_via {
+            self.track_preview_pending_via(session, board, cursor, pending, preview);
+            return;
+        }
         let (Some(anchor), Some(layer)) =
             (session.points.last().copied(), self.active_copper_layer())
         else {

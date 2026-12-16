@@ -133,6 +133,16 @@ mod string_tests;
 #[cfg(test)]
 mod tests;
 
+/// A floating via armed by Ctrl+Shift+scroll while routing (Altium pattern):
+/// the incoming leg continues to follow the cursor on `leg_layer` with a via
+/// preview at its tip, and nothing is placed until the user left-clicks, at
+/// which point the leg and via land and routing continues on `target_layer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingVia {
+    pub leg_layer: CopperLayer,
+    pub target_layer: CopperLayer,
+}
+
 /// A placement tool armed on one board in one window, and the shape it is
 /// drawing.
 #[derive(Debug, Clone, PartialEq)]
@@ -155,11 +165,8 @@ pub struct BoardToolSession {
     pub route: Option<draw::TrackStyle>,
     /// The route of a routing tool not yet on the board, and its rules.
     pub router: Option<RouterState>,
-    /// `(points.len(), confirmed)` at which the Track tool already placed a
-    /// layer-switch via at the current anchor via Ctrl+Shift+scroll, so further
-    /// notches before moving do not stack duplicate vias and a confirming click
-    /// at the via keeps routing alive.
-    pub anchor_via_point: Option<(usize, bool)>,
+    /// Floating via armed by Ctrl+Shift+scroll, placed on the next left-click.
+    pub pending_via: Option<PendingVia>,
     /// Tab paused placing for the values to be edited in Properties (#2393);
     /// what Esc puts back.
     pub paused: Option<PlacementPause>,
@@ -248,7 +255,7 @@ impl Signex {
             cursor: None,
             route: None,
             router: None,
-            anchor_via_point: None,
+            pending_via: None,
             paused: None,
             note: None,
         });
@@ -334,11 +341,11 @@ impl Signex {
             had_shape = !session.points.is_empty()
                 || session.route.is_some()
                 || session.router.is_some()
-                || session.anchor_via_point.is_some();
+                || session.pending_via.is_some();
             session.points.clear();
             session.route = None;
             session.router = None;
-            session.anchor_via_point = None;
+            session.pending_via = None;
         }
         // The route ended: its overrides go with it (#3497).
         self.interaction_state.route_page.end_route();

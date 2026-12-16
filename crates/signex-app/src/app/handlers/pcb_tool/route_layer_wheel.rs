@@ -1,29 +1,36 @@
 //! Altium-style Ctrl+Shift+mouse wheel layer switching on a board:
 //! - Outside an active route: steps to the upper (`up = true`) or lower
 //!   (`up = false`) visible signal layer.
-//! - Mid-route (`InteractiveRouting`, `Track`, `QuickRoute`): commits the leg
-//!   to the cursor (if moved off the anchor), places a rule-checked via at the
-//!   transition point, switches to the upper/lower signal layer, and continues
-//!   routing there. Multiple notches at the same point update/reuse that single
-//!   via rather than stacking duplicates, and scrolling back to the origin
-//!   layer before moving removes the temporary draft via.
+//! - Mid-route (`InteractiveRouting`, `Track`, `QuickRoute`): arms a floating
+//!   via targeting the upper/lower visible signal layer and updates the active
+//!   layer indicator, without placing anything yet. The incoming leg and via
+//!   follow the cursor until the user left-clicks, which places the leg and via
+//!   and continues routing on the target layer. Scrolling back to the leg's
+//!   origin layer cancels the floating via, and Esc/right-click cancels without
+//!   dropping an accidental via.
 
 use std::path::Path;
 
 use pcb_geom::{CopperItem, layer_bit, via_layers};
-use signex_engine::pcb::route::{LegRequest, RouteMode, RoutedLeg, SEARCH_BUDGET, via_fits};
+use signex_engine::pcb::route::{
+    LegRequest, PREVIEW_BUDGET, RouteMode, RouteRefusal, RoutedLeg, SEARCH_BUDGET, via_fits,
+};
 use signex_engine::pcb::{BoardCommand, BoardItem, draw};
 use signex_i18n::{ids, t};
 use signex_renderer::pcb::signal_layers;
-use signex_types::pcb::{Point, Via};
+use signex_types::pcb::{PcbBoard, Point, Via};
 use signex_types::pcb_layer::{CopperLayer, PcbLayer};
 use uuid::Uuid;
 
 use super::route::next_leg_style;
 use super::route_end::{
-    joined_line, leg_end, track_end_refusal, via_other_net_refusal, with_end_via_unless_stopped,
+    joined_line, leg_end, router_line, track_end_refusal, via_other_net_refusal,
+    with_end_via_unless_stopped,
 };
-use super::router::{AnchorVia, refusal_line, route_on, rule_via, walk_rules};
+use super::router::{
+    PreviewKey, RouterPreview, refusal_line, route_on, route_on_revision, rule_via, walk_rules,
+};
+use super::{BoardToolSession, PendingVia};
 use crate::app::pcb_tools::BoardPlaceTool;
 use crate::app::{PcbViewMsg, Signex};
 
@@ -35,20 +42,20 @@ impl Signex {
             return;
         }
         let forward = !up;
-        let routing_tool = self
+        let routing_session = self
             .own_board_tool()
             .filter(|session| !session.points.is_empty())
-            .map(|session| session.tool)
-            .filter(|tool| {
+            .filter(|session| {
                 matches!(
-                    tool,
+                    session.tool,
                     BoardPlaceTool::InteractiveRouting
                         | BoardPlaceTool::Track
                         | BoardPlaceTool::QuickRoute
                 )
-            });
+            })
+            .map(|session| (session.route.map(|r| r.layer), session.pending_via));
 
-        let Some(tool) = routing_tool else {
+        let Some((route_layer, existing_pending)) = routing_session else {
             self.apply_pcb_view_event(
                 self.interaction_state.acting_window,
                 PcbViewMsg::SignalLayerStepped { forward },
@@ -62,17 +69,26 @@ impl Signex {
         let Some(board) = self.active_pcb() else {
             return;
         };
+        let leg_layer = existing_pending
+            .map(|pv| pv.leg_layer)
+            .or_else(|| self.active_copper_layer())
+            .or(route_layer);
+        let Some(leg_layer) = leg_layer else {
+            return;
+        };
         let at = self.board_tool_point(board, at);
+        let next_pending = (target != leg_layer).then_some(PendingVia {
+            leg_layer,
+            target_layer: target,
+        });
+
         if let Some(session) = self.own_board_tool_mut() {
+            session.pending_via = next_pending;
+            session.cursor = Some(at);
             session.note = None;
         }
-
-        match tool {
-            BoardPlaceTool::InteractiveRouting => self.router_layer_wheel(at, target),
-            BoardPlaceTool::Track => self.track_layer_wheel(at, target),
-            BoardPlaceTool::QuickRoute => self.quick_route_layer_wheel(at, target),
-            _ => {}
-        }
+        self.activate_copper_layer(target);
+        self.refresh_pcb_highlight();
     }
 
     /// The next visible signal copper layer in direction `forward` (`true` =
@@ -88,109 +104,180 @@ impl Signex {
         (after != before).then(|| after.copper()).flatten()
     }
 
-    /// Keep a pending `Ctrl+Shift+scroll` anchor via in sync if the user
-    /// switches the active copper layer via a layer tab or `+`/`-`/`*` before
-    /// routing away from that anchor, preventing stacked duplicate vias.
-    pub(crate) fn sync_anchor_via_to_active_layer(&mut self, path: &Path) {
-        let Some(new_layer) = self.pcb_layer_view(path).active().copper() else {
-            return;
-        };
+    /// Keep an armed floating via in sync if the user switches the active layer
+    /// via a layer tab or `+`/`-`/`*` before clicking to place it.
+    pub(crate) fn sync_pending_via_to_active_layer(&mut self, path: &Path) {
+        let active_copper = self.pcb_layer_view(path).active().copper();
         let Some(session) = self
             .interaction_state
             .pcb_tool
-            .as_ref()
-            .filter(|s| s.path == path && !s.points.is_empty())
+            .as_mut()
+            .filter(|s| s.path == path)
         else {
             return;
         };
-        if session.route.map(|r| r.layer) == Some(new_layer) {
-            return;
-        }
-        let tool = session.tool;
-        let point_count = session.points.len();
-        let anchor = match session.points.last().copied() {
-            Some(p) => p,
-            None => return,
-        };
-
-        if tool == BoardPlaceTool::Track {
-            if session
-                .anchor_via_point
-                .is_some_and(|(count, _)| count == point_count)
-                && let Some(session) = self.interaction_state.pcb_tool.as_mut()
-                && let Some(route) = session.route.as_mut()
-            {
-                route.layer = new_layer;
-            }
-            return;
-        }
-
-        let Some(av) = session
-            .router
-            .as_ref()
-            .and_then(|r| r.anchor_via)
-            .filter(|av| av.point_count == point_count)
-        else {
+        let Some(pending) = session.pending_via else {
             return;
         };
-
-        if new_layer == av.from_layer {
-            if let Some(session) = self.interaction_state.pcb_tool.as_mut() {
-                if let Some(router) = session.router.as_mut() {
-                    router.draft.vias.retain(|v| v.uuid != av.via_id);
-                    router.anchor_via = None;
-                }
-                if let Some(route) = session.route.as_mut() {
-                    route.layer = new_layer;
-                }
-            }
-            self.refresh_route_gloss();
-            return;
-        }
-
-        let Some(board) = self.document_state.pcb_board(path) else {
-            return;
+        session.pending_via = match active_copper {
+            Some(layer) if layer != pending.leg_layer => Some(PendingVia {
+                leg_layer: pending.leg_layer,
+                target_layer: layer,
+            }),
+            _ => None,
         };
-        let Some(session) = self.interaction_state.pcb_tool.as_ref() else {
-            return;
-        };
-        let Some(router) = session.router.as_ref() else {
-            return;
-        };
-        let net = session.route.map_or(0, |r| r.net);
-        let defaults = &self.interaction_state.pcb_tool_defaults;
-        let mut via = defaults.via(board, Uuid::now_v7(), anchor);
-        via.net = net;
-        if tool == BoardPlaceTool::InteractiveRouting {
-            via = self.page_via(board, via, (av.from_layer, new_layer));
-        }
-        let via = rule_via(via, &router.rules);
-        let new_id = via.uuid;
-
-        if let Some(session) = self.interaction_state.pcb_tool.as_mut() {
-            if let Some(router) = session.router.as_mut() {
-                router.draft.vias.retain(|v| v.uuid != av.via_id);
-                router.draft.add(RoutedLeg {
-                    via: Some(via),
-                    ..RoutedLeg::default()
-                });
-                router.anchor_via = Some(AnchorVia {
-                    via_id: new_id,
-                    from_layer: av.from_layer,
-                    point_count,
-                    confirmed: av.confirmed,
-                });
-            }
-            if let Some(route) = session.route.as_mut() {
-                route.layer = new_layer;
-            }
-        }
-        self.refresh_route_gloss();
     }
 
-    /// Interactive Routing: commit the current leg to `at` (when moved off the
-    /// anchor), add or update the rule-checked via, and switch to `target`.
-    fn router_layer_wheel(&mut self, at: Point, target: CopperLayer) {
+    /// Interactive Routing preview while a floating via is armed: routes the
+    /// incoming leg on `pending.leg_layer` and previews/checks the via at the
+    /// cursor (or at `anchor` when cursor == anchor).
+    pub(super) fn router_preview_pending_via(
+        &self,
+        key: PreviewKey,
+        pending: PendingVia,
+    ) -> RouterPreview {
+        let mut out = RouterPreview {
+            key,
+            leg: None,
+            refused: None,
+            aimed: Vec::new(),
+            end_via: None,
+        };
+        let Some(session) = self.own_board_tool() else {
+            return out;
+        };
+        let (Some(router), Some(board)) = (
+            session.router.as_ref(),
+            self.document_state.pcb_board(&session.path),
+        ) else {
+            return out;
+        };
+        let defaults = &self.interaction_state.pcb_tool_defaults;
+        let i18n = &self.ui_state.i18n;
+
+        if key.cursor == key.anchor {
+            let net = session.route.map_or(0, |r| r.net);
+            let mut via = defaults.via(board, Uuid::nil(), key.anchor);
+            via.net = net;
+            let via = self.page_via(board, via, (pending.leg_layer, pending.target_layer));
+            let via = rule_via(via, &router.rules);
+            if let Some(line) =
+                via_other_net_refusal(i18n, board, &via, net, BoardPlaceTool::InteractiveRouting)
+            {
+                out.refused = Some(line);
+                return out;
+            }
+            if key.mode != RouteMode::IgnoreObstacles {
+                let rules = &router.rules;
+                let clearance = |a: &CopperItem, b: &CopperItem| rules.clearance_between(a, b);
+                let route_rules = walk_rules(board, &clearance, rules, key.corner);
+                if let Err(refusal) = via_fits(board, &router.draft, &via, &route_rules) {
+                    out.refused = Some(t!(i18n, refusal_line(refusal)).into_string());
+                    return out;
+                }
+            }
+            out.end_via = Some(via);
+            return out;
+        }
+
+        let classes = self.board_net_classes(&session.path);
+        let from = session.route.map_or(pending.leg_layer, |route| route.layer);
+        let (style, start_via) = next_leg_style(
+            board,
+            session,
+            defaults,
+            key.anchor,
+            key.cursor,
+            pending.leg_layer,
+            classes,
+        );
+        let start_via = start_via.map(|via| self.page_via(board, via, (from, pending.leg_layer)));
+        let why = match leg_end(
+            i18n,
+            board,
+            defaults,
+            &router.rules,
+            key.cursor,
+            start_via.as_ref(),
+            style,
+        ) {
+            Err(line) => line,
+            Ok(end) => {
+                let leg = LegRequest {
+                    from: key.anchor,
+                    to: key.cursor,
+                    style: end.style,
+                    via: start_via.map(|via| rule_via(via, &router.rules)),
+                };
+                let modes = (key.corner, key.mode, PREVIEW_BUDGET);
+                match route_on_revision(board, router, key.revision, leg, modes, Uuid::nil) {
+                    Ok(routed) => {
+                        let reached = routed.stopped_at.unwrap_or(key.cursor);
+                        let target_bit = 1 << layer_bit(pending.target_layer);
+                        let covered_by_end = end
+                            .via
+                            .as_ref()
+                            .filter(|_| routed.stopped_at.is_none())
+                            .is_some_and(|v| {
+                                v.position == reached && (via_layers(v) & target_bit) != 0
+                            });
+                        if covered_by_end {
+                            out.end_via = end.via;
+                            out.leg = Some(routed);
+                            return out;
+                        }
+                        let mut via = defaults.via(board, Uuid::nil(), reached);
+                        via.net = end.style.net;
+                        let via =
+                            self.page_via(board, via, (pending.leg_layer, pending.target_layer));
+                        let via = rule_via(via, &router.rules);
+                        if let Some(line) = via_other_net_refusal(
+                            i18n,
+                            board,
+                            &via,
+                            end.style.net,
+                            BoardPlaceTool::InteractiveRouting,
+                        ) {
+                            line
+                        } else if key.mode != RouteMode::IgnoreObstacles {
+                            let mut draft_after = router.draft.clone();
+                            draft_after.add(routed.clone());
+                            let rules = &router.rules;
+                            let clearance =
+                                |a: &CopperItem, b: &CopperItem| rules.clearance_between(a, b);
+                            let route_rules = walk_rules(board, &clearance, rules, key.corner);
+                            match via_fits(board, &draft_after, &via, &route_rules) {
+                                Ok(()) => {
+                                    out.end_via = Some(via);
+                                    out.leg = Some(routed);
+                                    return out;
+                                }
+                                Err(refusal) => t!(i18n, refusal_line(refusal)).into_string(),
+                            }
+                        } else {
+                            out.end_via = Some(via);
+                            out.leg = Some(routed);
+                            return out;
+                        }
+                    }
+                    Err(RouteRefusal::Blocked) => {
+                        let why = t!(i18n, ids::PCB_ROUTE_AIM_BLOCKED).into_string();
+                        router_line(i18n, why)
+                    }
+                    Err(refusal) => t!(i18n, refusal_line(refusal)).into_string(),
+                }
+            }
+        };
+        out.aimed = draw::track_run(key.anchor, key.cursor, key.corner, style, Uuid::nil);
+        out.refused = Some(why);
+        out
+    }
+
+    /// Interactive Routing left-click while a floating via is armed: commits the
+    /// leg on `pending.leg_layer` (if moved off `anchor`), places the via at
+    /// `reached`, switches the route onto `pending.target_layer`, and continues
+    /// routing on the target layer.
+    pub(super) fn router_place_pending_via(&mut self, at: Point, pending: PendingVia) {
         if let Err(why) = self.recheck_route() {
             if let Some(router) = self.own_router_mut() {
                 router.refused = true;
@@ -199,9 +286,7 @@ impl Signex {
             self.note_board_tool(line.into_string());
             return;
         }
-        let Some(current_layer) = self.tool_copper_layer(BoardPlaceTool::InteractiveRouting) else {
-            return;
-        };
+        self.ensure_router_world_cache();
         let Some(anchor) = self
             .own_board_tool()
             .and_then(|session| session.points.last().copied())
@@ -210,7 +295,7 @@ impl Signex {
         };
 
         if self.clicks_run_end(at, anchor) {
-            self.router_switch_via_at_anchor(anchor, current_layer, target);
+            self.router_place_pending_via_at_anchor(anchor, pending);
             return;
         }
 
@@ -222,10 +307,17 @@ impl Signex {
         };
         let defaults = &self.interaction_state.pcb_tool_defaults;
         let classes = self.board_net_classes(&session.path);
-        let from = session.route.map_or(current_layer, |route| route.layer);
-        let (style, start_via) =
-            next_leg_style(board, session, defaults, anchor, at, current_layer, classes);
-        let start_via = start_via.map(|via| self.page_via(board, via, (from, current_layer)));
+        let from = session.route.map_or(pending.leg_layer, |route| route.layer);
+        let (style, start_via) = next_leg_style(
+            board,
+            session,
+            defaults,
+            anchor,
+            at,
+            pending.leg_layer,
+            classes,
+        );
+        let start_via = start_via.map(|via| self.page_via(board, via, (from, pending.leg_layer)));
         let i18n = &self.ui_state.i18n;
         let end = match leg_end(
             i18n,
@@ -271,16 +363,16 @@ impl Signex {
             ((pad.footprint, pad.pad, style.net), line)
         });
 
-        let target_bit = 1 << layer_bit(target);
+        let target_bit = 1 << layer_bit(pending.target_layer);
         let covered_at_reached = legs
             .iter()
             .filter_map(|l| l.via.as_ref())
             .any(|v| v.position == reached && (via_layers(v) & target_bit) != 0);
 
-        let extra_via = if !covered_at_reached && style.layer != target {
+        let extra_via = if !covered_at_reached && style.layer != pending.target_layer {
             let mut via = defaults.via(board, Uuid::now_v7(), reached);
             via.net = style.net;
-            let via = self.page_via(board, via, (style.layer, target));
+            let via = self.page_via(board, via, (style.layer, pending.target_layer));
             let via = rule_via(via, &router.rules);
             if let Some(line) = via_other_net_refusal(
                 i18n,
@@ -306,35 +398,28 @@ impl Signex {
                     return;
                 }
             }
-            Some((via, style.layer))
+            Some(via)
         } else {
             None
         };
 
-        style.layer = target;
+        style.layer = pending.target_layer;
         if let Some(session) = self.own_board_tool_mut() {
             session.points.push(reached);
-            let point_count = session.points.len();
             session.route = Some(style);
+            session.pending_via = None;
             session.cursor = Some(reached);
             if let Some(router) = session.router.as_mut() {
                 for l in legs {
                     router.gloss.record(&l, corner.mode);
                     router.draft.add(l);
                 }
-                router.anchor_via = extra_via.map(|(via, from_layer)| {
-                    let via_id = via.uuid;
+                if let Some(via) = extra_via {
                     router.draft.add(RoutedLeg {
                         via: Some(via),
                         ..RoutedLeg::default()
                     });
-                    AnchorVia {
-                        via_id,
-                        from_layer,
-                        point_count,
-                        confirmed: false,
-                    }
-                });
+                }
                 router.refused = false;
                 router.joined.extend(joined.as_ref().map(|(join, _)| *join));
                 router
@@ -344,59 +429,25 @@ impl Signex {
             session.note = joined.map(|(_, line)| line);
         }
 
-        self.activate_copper_layer(target);
+        self.activate_copper_layer(pending.target_layer);
         self.refresh_route_gloss();
-        self.sync_route_ratsnest();
-        self.refresh_pcb_highlight();
     }
 
-    /// Place, retarget, or remove the layer-change via at `anchor` without
-    /// adding a leg (cursor is still at the route's end).
-    fn router_switch_via_at_anchor(
-        &mut self,
-        anchor: Point,
-        current_layer: CopperLayer,
-        target: CopperLayer,
-    ) {
+    /// Interactive Routing left-click right on `anchor` while a floating via is
+    /// armed: places the via at `anchor`, switches to `pending.target_layer`,
+    /// and continues routing there.
+    fn router_place_pending_via_at_anchor(&mut self, anchor: Point, pending: PendingVia) {
         let Some((board, session)) = self.active_pcb().zip(self.own_board_tool()) else {
             return;
         };
         let Some(router) = session.router.as_ref() else {
             return;
         };
-        let point_count = session.points.len();
-        let existing = router.anchor_via.filter(|av| av.point_count == point_count);
-        let origin_layer = existing
-            .map(|av| av.from_layer)
-            .or_else(|| session.route.map(|r| r.layer))
-            .unwrap_or(current_layer);
-        let old_via_id = existing.map(|av| av.via_id);
-
-        if target == origin_layer {
-            if let Some(session) = self.own_board_tool_mut() {
-                if let Some(router) = session.router.as_mut() {
-                    if let Some(id) = old_via_id {
-                        router.draft.vias.retain(|v| v.uuid != id);
-                    }
-                    router.anchor_via = None;
-                }
-                if let Some(route) = session.route.as_mut() {
-                    route.layer = target;
-                }
-                session.cursor = Some(anchor);
-            }
-            self.activate_copper_layer(target);
-            self.refresh_route_gloss();
-            self.sync_route_ratsnest();
-            self.refresh_pcb_highlight();
-            return;
-        }
-
         let net = session.route.map_or(0, |r| r.net);
         let defaults = &self.interaction_state.pcb_tool_defaults;
         let mut via = defaults.via(board, Uuid::now_v7(), anchor);
         via.net = net;
-        let via = self.page_via(board, via, (origin_layer, target));
+        let via = self.page_via(board, via, (pending.leg_layer, pending.target_layer));
         let via = rule_via(via, &router.rules);
         let i18n = &self.ui_state.i18n;
         if let Some(line) =
@@ -405,59 +456,90 @@ impl Signex {
             self.note_board_tool(line);
             return;
         }
-        let route_mode = self.interaction_state.route_mode;
-        if route_mode != RouteMode::IgnoreObstacles {
-            let mut draft_without_old = router.draft.clone();
-            if let Some(id) = old_via_id {
-                draft_without_old.vias.retain(|v| v.uuid != id);
-            }
+        if self.interaction_state.route_mode != RouteMode::IgnoreObstacles {
             let rules = &router.rules;
             let clearance = |a: &CopperItem, b: &CopperItem| rules.clearance_between(a, b);
             let corner = self.interaction_state.board_corner_rule();
             let route_rules = walk_rules(board, &clearance, rules, corner);
-            if let Err(refusal) = via_fits(board, &draft_without_old, &via, &route_rules) {
+            if let Err(refusal) = via_fits(board, &router.draft, &via, &route_rules) {
                 let line = t!(self.ui_state.i18n, refusal_line(refusal));
                 self.note_board_tool(line.into_string());
                 return;
             }
         }
 
-        let via_id = via.uuid;
         if let Some(session) = self.own_board_tool_mut() {
             if let Some(router) = session.router.as_mut() {
-                if let Some(id) = old_via_id {
-                    router.draft.vias.retain(|v| v.uuid != id);
-                }
                 router.draft.add(RoutedLeg {
                     via: Some(via),
                     ..RoutedLeg::default()
                 });
-                router.anchor_via = Some(AnchorVia {
-                    via_id,
-                    from_layer: origin_layer,
-                    point_count,
-                    confirmed: false,
-                });
                 router.refused = false;
             }
             if let Some(route) = session.route.as_mut() {
-                route.layer = target;
+                route.layer = pending.target_layer;
             }
+            session.pending_via = None;
             session.cursor = Some(anchor);
         }
-
-        self.activate_copper_layer(target);
+        self.activate_copper_layer(pending.target_layer);
         self.refresh_route_gloss();
-        self.sync_route_ratsnest();
-        self.refresh_pcb_highlight();
     }
 
-    /// Track tool: place the current leg + via in one undo step (or a via at
-    /// the anchor if none was placed here yet) and continue routing on `target`.
-    fn track_layer_wheel(&mut self, at: Point, target: CopperLayer) {
-        let Some(current_layer) = self.tool_copper_layer(BoardPlaceTool::Track) else {
+    /// Track tool preview while a floating via is armed: draws the incoming
+    /// track on `pending.leg_layer` and the floating via at `cursor`.
+    pub(super) fn track_preview_pending_via(
+        &self,
+        session: &BoardToolSession,
+        board: &PcbBoard,
+        cursor: Point,
+        pending: PendingVia,
+        preview: &mut PcbBoard,
+    ) {
+        let Some(anchor) = session.points.last().copied() else {
             return;
         };
+        let defaults = &self.interaction_state.pcb_tool_defaults;
+        let classes = self.track_tool_net_classes();
+        let (style, start_via) = next_leg_style(
+            board,
+            session,
+            defaults,
+            anchor,
+            cursor,
+            pending.leg_layer,
+            classes,
+        );
+        let floating_via = Via {
+            attributes: Default::default(),
+            net: style.net,
+            ..defaults.via(board, Uuid::nil(), cursor)
+        };
+        let refused = track_end_refusal(
+            &self.ui_state.i18n,
+            board,
+            cursor,
+            &style,
+            start_via.as_ref(),
+            Some(&floating_via),
+        );
+        if refused.is_some() {
+            return;
+        }
+        if cursor != anchor {
+            let rule = self.interaction_state.board_corner_rule();
+            preview
+                .segments
+                .extend(draw::track_run(anchor, cursor, rule, style, Uuid::nil));
+            preview.vias.extend(start_via);
+        }
+        preview.vias.push(floating_via);
+    }
+
+    /// Track tool left-click while a floating via is armed: places the leg on
+    /// `pending.leg_layer` + via at `at` in one undo step and continues routing
+    /// on `pending.target_layer`.
+    pub(super) fn track_place_pending_via(&mut self, at: Point, pending: PendingVia) {
         let Some(board) = self.active_pcb() else {
             return;
         };
@@ -471,30 +553,13 @@ impl Signex {
         let defaults = &self.interaction_state.pcb_tool_defaults;
 
         if self.clicks_run_end(at, anchor) {
-            let point_count = session.points.len();
-            if session
-                .anchor_via_point
-                .is_some_and(|(count, _)| count == point_count)
-            {
-                if let Some(session) = self.own_board_tool_mut() {
-                    if let Some(route) = session.route.as_mut() {
-                        route.layer = target;
-                    }
-                    session.anchor_via_point = Some((point_count, false));
-                    session.cursor = Some(anchor);
-                }
-                self.activate_copper_layer(target);
-                self.sync_route_ratsnest();
-                self.refresh_pcb_highlight();
-                return;
-            }
             let (mut style, _) = next_leg_style(
                 board,
                 session,
                 defaults,
                 anchor,
                 anchor,
-                current_layer,
+                pending.leg_layer,
                 classes,
             );
             let via = Via {
@@ -516,20 +581,25 @@ impl Signex {
                 items: vec![BoardItem::Via(via)],
             };
             self.run_placement("Track", Ok(vec![command]));
-            style.layer = target;
+            style.layer = pending.target_layer;
             if let Some(session) = self.own_board_tool_mut() {
                 session.route = Some(style);
-                session.anchor_via_point = Some((session.points.len(), false));
+                session.pending_via = None;
                 session.cursor = Some(anchor);
             }
-            self.activate_copper_layer(target);
-            self.sync_route_ratsnest();
-            self.refresh_pcb_highlight();
+            self.activate_copper_layer(pending.target_layer);
             return;
         }
 
-        let (mut style, start_via) =
-            next_leg_style(board, session, defaults, anchor, at, current_layer, classes);
+        let (mut style, start_via) = next_leg_style(
+            board,
+            session,
+            defaults,
+            anchor,
+            at,
+            pending.leg_layer,
+            classes,
+        );
         let layer_via = Via {
             attributes: Default::default(),
             net: style.net,
@@ -554,25 +624,60 @@ impl Signex {
         items.push(BoardItem::Via(layer_via));
         self.run_placement("Track", Ok(vec![BoardCommand::AddItems { items }]));
 
-        style.layer = target;
+        style.layer = pending.target_layer;
         if let Some(session) = self.own_board_tool_mut() {
             session.points.push(at);
-            let point_count = session.points.len();
             session.route = Some(style);
-            session.anchor_via_point = Some((point_count, false));
+            session.pending_via = None;
             session.cursor = Some(at);
         }
-        self.activate_copper_layer(target);
-        self.sync_route_ratsnest();
-        self.refresh_pcb_highlight();
+        self.activate_copper_layer(pending.target_layer);
     }
 
-    /// Quick Route: add the straight leg to `at` (if moved) and a via at the
-    /// transition point into the route draft, then continue routing on `target`.
-    fn quick_route_layer_wheel(&mut self, at: Point, target: CopperLayer) {
-        let Some(current_layer) = self.tool_copper_layer(BoardPlaceTool::QuickRoute) else {
+    /// Quick Route preview while a floating via is armed: draws the straight
+    /// leg on `pending.leg_layer` and the floating via at `cursor`.
+    pub(super) fn quick_route_preview_pending_via(
+        &self,
+        session: &BoardToolSession,
+        pending: PendingVia,
+        preview: &mut PcbBoard,
+    ) {
+        let (Some(anchor), Some(cursor)) = (session.points.last().copied(), session.cursor) else {
             return;
         };
+        let Some(board) = self.document_state.pcb_board(&session.path) else {
+            return;
+        };
+        let defaults = &self.interaction_state.pcb_tool_defaults;
+        let classes = self.track_tool_net_classes();
+        let (style, start_via) = next_leg_style(
+            board,
+            session,
+            defaults,
+            anchor,
+            cursor,
+            pending.leg_layer,
+            classes,
+        );
+        if cursor != anchor {
+            let corner = self.interaction_state.board_corner_rule();
+            preview
+                .segments
+                .extend(draw::track_run(anchor, cursor, corner, style, Uuid::nil));
+            preview.vias.extend(start_via);
+        }
+        let mut via = defaults.via(board, Uuid::nil(), cursor);
+        via.net = style.net;
+        if let Some(router) = session.router.as_ref() {
+            via = rule_via(via, &router.rules);
+        }
+        preview.vias.push(via);
+    }
+
+    /// Quick Route left-click while a floating via is armed: appends the leg on
+    /// `pending.leg_layer` (if moved) + via to `router.draft` and continues
+    /// routing on `pending.target_layer` (without ending the route).
+    pub(super) fn quick_route_place_pending_via(&mut self, at: Point, pending: PendingVia) {
         let Some((board, session)) = self.active_pcb().zip(self.own_board_tool()) else {
             return;
         };
@@ -584,72 +689,40 @@ impl Signex {
         };
         let defaults = &self.interaction_state.pcb_tool_defaults;
         let classes = self.track_tool_net_classes();
+        let corner = self.interaction_state.board_corner_rule();
 
         if self.clicks_run_end(at, anchor) {
-            let point_count = session.points.len();
-            let existing = router.anchor_via.filter(|av| av.point_count == point_count);
-            let origin_layer = existing
-                .map(|av| av.from_layer)
-                .or_else(|| session.route.map(|r| r.layer))
-                .unwrap_or(current_layer);
-            let old_via_id = existing.map(|av| av.via_id);
-
-            if target == origin_layer {
-                if let Some(session) = self.own_board_tool_mut() {
-                    if let Some(router) = session.router.as_mut() {
-                        if let Some(id) = old_via_id {
-                            router.draft.vias.retain(|v| v.uuid != id);
-                        }
-                        router.anchor_via = None;
-                    }
-                    if let Some(route) = session.route.as_mut() {
-                        route.layer = target;
-                    }
-                    session.cursor = Some(anchor);
-                }
-                self.activate_copper_layer(target);
-                self.refresh_route_gloss();
-                self.sync_route_ratsnest();
-                self.refresh_pcb_highlight();
-                return;
-            }
-
             let net = session.route.map_or(0, |r| r.net);
             let mut via = defaults.via(board, Uuid::now_v7(), anchor);
             via.net = net;
             let via = rule_via(via, &router.rules);
-            let via_id = via.uuid;
             if let Some(session) = self.own_board_tool_mut() {
                 if let Some(router) = session.router.as_mut() {
-                    if let Some(id) = old_via_id {
-                        router.draft.vias.retain(|v| v.uuid != id);
-                    }
                     router.draft.add(RoutedLeg {
                         via: Some(via),
                         ..RoutedLeg::default()
                     });
-                    router.anchor_via = Some(AnchorVia {
-                        via_id,
-                        from_layer: origin_layer,
-                        point_count,
-                        confirmed: false,
-                    });
                 }
                 if let Some(route) = session.route.as_mut() {
-                    route.layer = target;
+                    route.layer = pending.target_layer;
                 }
+                session.pending_via = None;
                 session.cursor = Some(anchor);
             }
-            self.activate_copper_layer(target);
+            self.activate_copper_layer(pending.target_layer);
             self.refresh_route_gloss();
-            self.sync_route_ratsnest();
-            self.refresh_pcb_highlight();
             return;
         }
 
-        let (mut style, start_via) =
-            next_leg_style(board, session, defaults, anchor, at, current_layer, classes);
-        let corner = self.interaction_state.board_corner_rule();
+        let (mut style, start_via) = next_leg_style(
+            board,
+            session,
+            defaults,
+            anchor,
+            at,
+            pending.leg_layer,
+            classes,
+        );
         let leg = RoutedLeg {
             tracks: draw::track_run(anchor, at, corner, style, Uuid::now_v7),
             via: start_via.map(|via| rule_via(via, &router.rules)),
@@ -658,14 +731,12 @@ impl Signex {
         let mut via = defaults.via(board, Uuid::now_v7(), at);
         via.net = style.net;
         let via = rule_via(via, &router.rules);
-        let via_id = via.uuid;
-        let from_layer = style.layer;
-        style.layer = target;
+        style.layer = pending.target_layer;
 
         if let Some(session) = self.own_board_tool_mut() {
             session.points.push(at);
-            let point_count = session.points.len();
             session.route = Some(style);
+            session.pending_via = None;
             session.cursor = Some(at);
             if let Some(router) = session.router.as_mut() {
                 router.gloss.record(&leg, corner.mode);
@@ -674,18 +745,10 @@ impl Signex {
                     via: Some(via),
                     ..RoutedLeg::default()
                 });
-                router.anchor_via = Some(AnchorVia {
-                    via_id,
-                    from_layer,
-                    point_count,
-                    confirmed: false,
-                });
             }
         }
-        self.activate_copper_layer(target);
+        self.activate_copper_layer(pending.target_layer);
         self.refresh_route_gloss();
-        self.sync_route_ratsnest();
-        self.refresh_pcb_highlight();
     }
 
     fn activate_copper_layer(&mut self, layer: CopperLayer) {

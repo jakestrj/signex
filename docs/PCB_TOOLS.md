@@ -195,9 +195,11 @@ they were when Tab was pressed, and goes on placing.
 - Making another copper layer active mid-run (a layer tab, `+`, `-`, `*`)
   puts a via at the run's end in the same undo step as the next legs, and
   the run goes on on the new layer. `Ctrl+Shift+Scroll` (down for the next
-  lower signal layer, up for the next upper signal layer) commits the leg
-  to the cursor, drops the via there, switches the active layer and
-  continues routing on the new layer.
+  lower signal layer, up for the next upper signal layer) attaches a
+  floating via to the cursor and switches the active layer indicator; the
+  incoming leg and via follow the pointer until you left-click to place
+  them and continue routing on the new layer (scrolling back to the origin
+  layer or pressing Esc cancels without placing a via).
 - A click on the run's end, Esc or a right-click ends the run; the next Esc
   or right-click ends the tool.
 - Track goes where the clicks are, through anything; Interactive Routing
@@ -410,10 +412,12 @@ board".
   drill for the net) at the route's end with the next leg; a via that would
   not keep the clearance is refused with the leg. `Ctrl+Shift+Scroll` (down
   for the next lower signal layer, up for the next upper signal layer)
-  commits the leg to the cursor, drops a rule-checked via there, switches
-  the active signal layer and continues routing on the new layer (further
-  notches at the same point adjust that single via without stacking
-  duplicates, and scrolling back to the origin layer removes it).
+  attaches a rule-checked floating via to the cursor and updates the active
+  layer indicator without placing anything yet; move the pointer to position
+  the via and left-click to place the incoming leg and via and continue
+  routing on the new layer (further notches before clicking change the
+  target layer, and scrolling back to the origin layer or pressing Esc
+  cancels without placing a via).
 - **Keepouts.** A leg stays out of a keepout that forbids tracks, a via out
   of one that forbids vias or drilling, as the Design Rule Check reads them.
 - **One step.** The legs and the pushed tracks stay off the board, drawn on

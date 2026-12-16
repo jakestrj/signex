@@ -1,6 +1,7 @@
-//! Altium-style Ctrl+Shift+mouse wheel layer switching: drops a via and
-//! continues routing on the upper or lower signal layer mid-route, and steps
-//! signal layers when not actively routing.
+//! Altium-style Ctrl+Shift+mouse wheel layer switching: arms a floating via
+//! following the cursor on the current leg layer, places the leg and via only
+//! when the user left-clicks (continuing routing on the target signal layer),
+//! and steps signal layers when not actively routing.
 
 use std::path::{Path, PathBuf};
 
@@ -92,7 +93,7 @@ fn layer_wheel(app: &mut Signex, x: f64, y: f64, up: bool) {
 }
 
 #[test]
-fn interactive_routing_ctrl_shift_scroll_down_adds_via_and_routes_on_lower_layer() {
+fn scrolling_without_clicking_never_places_an_accidental_via() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, path) = app_with_layers(
         dir.path(),
@@ -104,19 +105,61 @@ fn interactive_routing_ctrl_shift_scroll_down_adds_via_and_routes_on_lower_layer
     click(&mut app, 0.0, 0.0);
     hover(&mut app, 5.0, 0.0);
 
-    // Scroll down at (5, 0) without clicking first: commits Top leg, drops via,
-    // switches active layer to Inner1.
+    // Scroll down to arm floating via on Inner1, then Esc without clicking.
+    layer_wheel(&mut app, 5.0, 0.0, false);
+    assert_eq!(app.pcb_layer_view(&path).active(), inner(1));
+    assert!(
+        app.own_board_tool().and_then(|s| s.pending_via).is_some(),
+        "floating via is armed"
+    );
+    escape(&mut app);
+
+    let board = board_of(&app, &path);
+    assert!(board.vias.is_empty(), "no accidental via placed on Esc");
+    assert!(
+        board.segments.is_empty(),
+        "no accidental track placed on Esc"
+    );
+    assert_eq!(live(&app, &path), before);
+}
+
+#[test]
+fn interactive_routing_floating_via_follows_cursor_and_places_on_click_then_continues() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_with_layers(
+        dir.path(),
+        four_signal_layers(),
+        vec![pad(1, 0.0, 0.0, Some((1, "A")), "TopCopper")],
+    );
+    let before = live(&app, &path);
+    run(&mut app, "place_board_route");
+    click(&mut app, 0.0, 0.0);
+    hover(&mut app, 5.0, 0.0);
+
+    // Scroll down at (5, 0): arms floating via targeting Inner1 without placing yet.
     layer_wheel(&mut app, 5.0, 0.0, false);
     assert_eq!(app.pcb_layer_view(&path).active(), inner(1));
 
-    // Continue routing on Inner1 to (10, 0), then finish.
-    hover(&mut app, 10.0, 0.0);
-    click(&mut app, 10.0, 0.0);
+    // Move mouse to (7, 0) before clicking: via follows cursor and lands at (7, 0).
+    hover(&mut app, 7.0, 0.0);
+    click(&mut app, 7.0, 0.0);
+    assert!(
+        app.is_routing_board_track(),
+        "routing continues on Inner1 after clicking to place the via"
+    );
+    assert!(
+        app.own_board_tool().and_then(|s| s.pending_via).is_none(),
+        "pending via cleared once placed"
+    );
+
+    // Continue routing on Inner1 to (12, 0), then finish.
+    hover(&mut app, 12.0, 0.0);
+    click(&mut app, 12.0, 0.0);
     escape(&mut app);
 
     let board = board_of(&app, &path);
     assert_eq!(board.vias.len(), 1, "exactly one transition via");
-    assert_eq!(board.vias[0].position, Point::new(5.0, 0.0));
+    assert_eq!(board.vias[0].position, Point::new(7.0, 0.0));
     assert_eq!(board.vias[0].net, 1);
     assert!(
         board
@@ -140,7 +183,7 @@ fn interactive_routing_ctrl_shift_scroll_down_adds_via_and_routes_on_lower_layer
 }
 
 #[test]
-fn multiple_scroll_notches_at_same_point_never_stack_vias_and_returning_removes_via() {
+fn multiple_scroll_notches_update_target_layer_and_scrolling_back_cancels_floating_via() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, path) = app_with_layers(
         dir.path(),
@@ -151,7 +194,7 @@ fn multiple_scroll_notches_at_same_point_never_stack_vias_and_returning_removes_
     click(&mut app, 0.0, 0.0);
     hover(&mut app, 5.0, 0.0);
 
-    // L1 -> L2 -> L3 -> L4 at (5, 0): still only 1 via in draft.
+    // L1 -> L2 -> L3 -> L4 while floating.
     layer_wheel(&mut app, 5.0, 0.0, false);
     assert_eq!(app.pcb_layer_view(&path).active(), inner(1));
     layer_wheel(&mut app, 5.0, 0.0, false);
@@ -159,27 +202,28 @@ fn multiple_scroll_notches_at_same_point_never_stack_vias_and_returning_removes_
     layer_wheel(&mut app, 5.0, 0.0, false);
     assert_eq!(app.pcb_layer_view(&path).active(), BOTTOM);
 
-    // Scroll back up to L3 -> L2 -> L1: returning to L1 removes the via.
+    // Scroll back up to L3 -> L2 -> L1: returning to L1 cancels the floating via.
     layer_wheel(&mut app, 5.0, 0.0, true);
     assert_eq!(app.pcb_layer_view(&path).active(), inner(2));
     layer_wheel(&mut app, 5.0, 0.0, true);
     assert_eq!(app.pcb_layer_view(&path).active(), inner(1));
     layer_wheel(&mut app, 5.0, 0.0, true);
     assert_eq!(app.pcb_layer_view(&path).active(), TOP);
+    assert!(
+        app.own_board_tool().and_then(|s| s.pending_via).is_none(),
+        "returning to origin layer cancels floating via"
+    );
 
-    // Finish on Top: no orphaned via at (5, 0).
+    // Finish on Top: no via placed.
     click(&mut app, 10.0, 0.0);
     escape(&mut app);
     let board = board_of(&app, &path);
-    assert!(
-        board.vias.is_empty(),
-        "returning to origin layer removes via"
-    );
+    assert!(board.vias.is_empty());
     assert!(board.segments.iter().all(|s| s.layer == "TopCopper"));
 }
 
 #[test]
-fn multi_notch_scroll_down_to_bottom_then_route_leaves_exactly_one_via() {
+fn multi_notch_scroll_down_to_bottom_then_click_places_one_via_and_continues() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, path) = app_with_layers(
         dir.path(),
@@ -188,11 +232,13 @@ fn multi_notch_scroll_down_to_bottom_then_route_leaves_exactly_one_via() {
     );
     run(&mut app, "place_board_route");
     click(&mut app, 0.0, 0.0);
-    // Scroll 3 notches down: Top -> Inner1 -> Inner2 -> Bottom.
+    // Scroll 3 notches down: Top -> Inner1 -> Inner2 -> Bottom, then click at (5, 0).
     layer_wheel(&mut app, 5.0, 0.0, false);
     layer_wheel(&mut app, 5.0, 0.0, false);
     layer_wheel(&mut app, 5.0, 0.0, false);
     assert_eq!(app.pcb_layer_view(&path).active(), BOTTOM);
+    click(&mut app, 5.0, 0.0);
+    assert!(app.is_routing_board_track(), "keeps routing on Bottom");
 
     click(&mut app, 10.0, 0.0);
     escape(&mut app);
@@ -204,7 +250,7 @@ fn multi_notch_scroll_down_to_bottom_then_route_leaves_exactly_one_via() {
 }
 
 #[test]
-fn scroll_skips_plane_layers_and_fanout_escape_lands_stub_and_via() {
+fn scroll_skips_plane_layers_and_click_then_escape_lands_fanout_stub_and_via() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, path) = app_with_layers(
         dir.path(),
@@ -220,44 +266,81 @@ fn scroll_skips_plane_layers_and_fanout_escape_lands_stub_and_via() {
         "plane layers Inner1/Inner2 are skipped"
     );
 
-    // End immediately without routing further (SMD fanout pattern).
+    // Click to drop the fanout via, then Esc to finish.
+    click(&mut app, 4.0, 0.0);
     escape(&mut app);
     let board = board_of(&app, &path);
-    assert_eq!(board.vias.len(), 1, "fanout via lands on Esc");
+    assert_eq!(board.vias.len(), 1, "fanout via lands after click + Esc");
     assert_eq!(board.vias[0].position, Point::new(4.0, 0.0));
     assert_eq!(board.segments.len(), 1);
     assert_eq!(board.segments[0].layer, "TopCopper");
 }
 
 #[test]
-fn interactive_routing_refuses_blocked_via_without_switching_layer() {
+fn clicking_at_anchor_while_via_floats_places_via_and_continues_routing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_with_layers(
+        dir.path(),
+        four_signal_layers(),
+        vec![pad(1, 0.0, 0.0, Some((1, "A")), "TopCopper")],
+    );
+    run(&mut app, "place_board_route");
+    click(&mut app, 0.0, 0.0);
+    click(&mut app, 5.0, 0.0);
+
+    // Scroll down right on anchor (5, 0), then click (5, 0) to drop the via.
+    layer_wheel(&mut app, 5.0, 0.0, false);
+    click(&mut app, 5.0, 0.0);
+    assert!(
+        app.is_routing_board_track(),
+        "clicking anchor with a floating via places it and keeps routing"
+    );
+
+    click(&mut app, 10.0, 0.0);
+    escape(&mut app);
+    let board = board_of(&app, &path);
+    assert_eq!(board.vias.len(), 1);
+    assert_eq!(board.vias[0].position, Point::new(5.0, 0.0));
+    assert!(board.segments.iter().any(|s| s.layer == "TopCopper"));
+    assert!(board.segments.iter().any(|s| s.layer == "Inner1Copper"));
+}
+
+#[test]
+fn interactive_routing_refuses_blocked_via_click_and_keeps_floating_for_clear_spot() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, path) = app_with_layers(
         dir.path(),
         four_signal_layers(),
         vec![
             pad(1, 0.0, 0.0, Some((1, "A")), "TopCopper"),
-            // Pad of another net right where the via would land.
+            // Pad of another net at (5, 0) blocks the via there.
             pad(2, 5.0, 0.0, Some((2, "B")), "BottomCopper"),
         ],
     );
     run(&mut app, "place_board_route");
     click(&mut app, 0.0, 0.0);
     layer_wheel(&mut app, 5.0, 0.0, false);
-
-    assert_eq!(
-        app.pcb_layer_view(&path).active(),
-        TOP,
-        "refused via keeps original layer"
+    // Click on the blocked spot: refused, floating via stays armed.
+    click(&mut app, 5.0, 0.0);
+    assert!(
+        app.own_board_tool().and_then(|s| s.pending_via).is_some(),
+        "floating via stays armed after a blocked click"
     );
+
+    // Move to a clear spot (5, 4) and click: succeeds and continues on Inner1.
+    click(&mut app, 5.0, 4.0);
+    assert!(app.is_routing_board_track());
+    click(&mut app, 10.0, 4.0);
     escape(&mut app);
+
     let board = board_of(&app, &path);
-    assert!(board.vias.is_empty(), "blocked via was not placed");
-    assert!(board.segments.is_empty(), "refused leg was not committed");
+    assert_eq!(board.vias.len(), 1);
+    assert_eq!(board.vias[0].position, Point::new(5.0, 4.0));
+    assert!(board.segments.iter().any(|s| s.layer == "Inner1Copper"));
 }
 
 #[test]
-fn track_tool_ctrl_shift_scroll_places_leg_and_via_in_one_step_without_duplicates() {
+fn track_tool_places_via_only_on_click_and_continues_on_target_layer() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, path) = app_with_layers(
         dir.path(),
@@ -268,37 +351,54 @@ fn track_tool_ctrl_shift_scroll_places_leg_and_via_in_one_step_without_duplicate
     run(&mut app, "place_board_track");
     click(&mut app, 0.0, 0.0);
 
-    // Scroll down to Inner1, then down again to Inner2 at the same point.
+    // Scroll down twice (Top -> Inner1 -> Inner2): nothing on board yet.
     layer_wheel(&mut app, 4.0, 0.0, false);
-    assert_eq!(app.pcb_layer_view(&path).active(), inner(1));
     layer_wheel(&mut app, 4.0, 0.0, false);
     assert_eq!(app.pcb_layer_view(&path).active(), inner(2));
+    assert_eq!(live(&app, &path), before, "no via or track until click");
 
+    // Click at (6, 0): places Top leg + via in one undo step and keeps routing on Inner2.
+    click(&mut app, 6.0, 0.0);
+    assert!(app.is_routing_board_track());
     let board = board_of(&app, &path);
-    assert_eq!(board.vias.len(), 1, "one via placed on board");
-    assert_eq!(board.vias[0].position, Point::new(4.0, 0.0));
+    assert_eq!(board.vias.len(), 1);
+    assert_eq!(board.vias[0].position, Point::new(6.0, 0.0));
     assert_eq!(board.vias[0].net, 1);
     assert!(board.segments.iter().all(|s| s.layer == "TopCopper"));
 
-    // Undo removes both the Top track and the via together.
+    // Next click routes on Inner2.
+    click(&mut app, 10.0, 0.0);
+    let board = board_of(&app, &path);
+    assert_eq!(board.vias.len(), 1);
+    assert!(board.segments.iter().any(|s| s.layer == "Inner2Copper"));
+
+    // Undo removes Inner2 leg, then second undo removes Top leg + via together.
+    undo(&mut app);
     undo(&mut app);
     assert_eq!(live(&app, &path), before, "track and via are one undo step");
 }
 
 #[test]
-fn quick_route_ctrl_shift_scroll_inserts_via_and_continues_on_new_layer() {
+fn quick_route_places_via_only_on_click_and_continues_on_target_layer() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, path) = app_with_layers(
         dir.path(),
         four_signal_layers(),
         vec![pad(1, 0.0, 0.0, Some((1, "A")), "TopCopper")],
     );
+    let before = live(&app, &path);
     run(&mut app, "place_board_quick_route");
     click(&mut app, 0.0, 0.0);
     layer_wheel(&mut app, 5.0, 0.0, false);
     assert_eq!(app.pcb_layer_view(&path).active(), inner(1));
-    click(&mut app, 10.0, 0.0);
+    assert_eq!(live(&app, &path), before, "nothing placed before click");
 
+    // Click places Top leg + via into draft and continues routing on Inner1.
+    click(&mut app, 5.0, 0.0);
+    assert!(app.is_routing_board_track(), "continues on Inner1");
+
+    // Next click finishes the quick route on Inner1.
+    click(&mut app, 10.0, 0.0);
     let board = board_of(&app, &path);
     assert_eq!(board.vias.len(), 1);
     assert_eq!(board.vias[0].position, Point::new(5.0, 0.0));
@@ -324,7 +424,7 @@ fn ctrl_shift_scroll_outside_routing_steps_signal_layers_up_and_down() {
 }
 
 #[test]
-fn layer_tab_after_ctrl_shift_scroll_does_not_stack_duplicate_via() {
+fn layer_tab_updates_floating_via_target_before_click() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, path) = app_with_layers(
         dir.path(),
@@ -336,89 +436,17 @@ fn layer_tab_after_ctrl_shift_scroll_does_not_stack_duplicate_via() {
     layer_wheel(&mut app, 5.0, 0.0, false);
     assert_eq!(app.pcb_layer_view(&path).active(), inner(1));
 
-    // User clicks Bottom layer tab before moving mouse.
+    // User clicks Bottom layer tab before clicking to place the via.
     let _ = app.update(Message::Pcb(PcbMsg::View(PcbViewMsg::ActiveLayerPicked(
         BOTTOM,
     ))));
+    click(&mut app, 5.0, 0.0);
+    assert!(app.is_routing_board_track());
     click(&mut app, 10.0, 0.0);
     escape(&mut app);
 
     let board = board_of(&app, &path);
-    assert_eq!(
-        board.vias.len(),
-        1,
-        "switching layer via tab reuses anchor via: {:?}",
-        board.vias
-    );
+    assert_eq!(board.vias.len(), 1);
     assert!(board.segments.iter().any(|s| s.layer == "TopCopper"));
     assert!(board.segments.iter().any(|s| s.layer == "BottomCopper"));
-}
-
-#[test]
-fn clicking_on_the_via_after_ctrl_shift_scroll_continues_routing_on_target_layer() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut app, path) = app_with_layers(
-        dir.path(),
-        four_signal_layers(),
-        vec![pad(1, 0.0, 0.0, Some((1, "A")), "TopCopper")],
-    );
-    run(&mut app, "place_board_route");
-    click(&mut app, 0.0, 0.0);
-    hover(&mut app, 5.0, 0.0);
-
-    // Scroll down to Inner1 at (5, 0), then click at (5, 0) to confirm the via.
-    layer_wheel(&mut app, 5.0, 0.0, false);
-    assert_eq!(app.pcb_layer_view(&path).active(), inner(1));
-    click(&mut app, 5.0, 0.0);
-    assert!(
-        app.is_routing_board_track(),
-        "clicking the newly dropped via must keep routing active on the target layer"
-    );
-
-    // Continue routing on Inner1 to (10, 0) and finish.
-    click(&mut app, 10.0, 0.0);
-    escape(&mut app);
-
-    let board = board_of(&app, &path);
-    assert_eq!(board.vias.len(), 1);
-    assert_eq!(board.vias[0].position, Point::new(5.0, 0.0));
-    assert!(board.segments.iter().any(|s| s.layer == "TopCopper"));
-    assert!(board.segments.iter().any(|s| s.layer == "Inner1Copper"));
-}
-
-#[test]
-fn track_and_quick_route_continue_when_clicking_via_after_ctrl_shift_scroll() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut app, path) = app_with_layers(
-        dir.path(),
-        four_signal_layers(),
-        vec![pad(1, 0.0, 0.0, Some((1, "A")), "TopCopper")],
-    );
-    // Track tool: scroll down, click via, keep routing on Inner1.
-    run(&mut app, "place_board_track");
-    click(&mut app, 0.0, 0.0);
-    layer_wheel(&mut app, 4.0, 0.0, false);
-    click(&mut app, 4.0, 0.0);
-    assert!(
-        app.is_routing_board_track(),
-        "Track keeps routing after clicking the via"
-    );
-    click(&mut app, 8.0, 0.0);
-    escape(&mut app);
-    let board = board_of(&app, &path);
-    assert_eq!(board.vias.len(), 1);
-    assert!(board.segments.iter().any(|s| s.layer == "Inner1Copper"));
-
-    // Quick Route: scroll down from Inner1 to Inner2, click via, keep routing.
-    run(&mut app, "place_board_quick_route");
-    click(&mut app, 0.0, 0.0);
-    layer_wheel(&mut app, 4.0, 4.0, false);
-    click(&mut app, 4.0, 4.0);
-    assert!(
-        app.is_routing_board_track(),
-        "Quick Route keeps routing after clicking the via"
-    );
-    click(&mut app, 8.0, 4.0);
-    let board = board_of(&app, &path);
-    assert!(board.segments.iter().any(|s| s.layer == "Inner2Copper"));
 }

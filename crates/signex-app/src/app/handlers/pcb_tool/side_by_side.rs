@@ -158,7 +158,6 @@ impl Signex {
                 joined: Vec::new(),
                 joined_lines: Vec::new(),
                 gloss: Default::default(),
-                anchor_via: None,
                 world_cache: None,
             });
         }

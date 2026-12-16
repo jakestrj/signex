@@ -30,28 +30,14 @@ use signex_types::pcb::{PCB_GRID_MM, PcbBoard, Point, Segment, Via};
 use signex_types::pcb_layer::CopperLayer;
 use uuid::Uuid;
 
-use super::BoardToolSession;
 use super::route::{next_leg_style, start_on_copper};
 use super::route_end::{joined_line, leg_end, router_line, with_end_via_unless_stopped};
 use super::route_gloss::RouteGlossState;
 use super::route_loops::route_commands;
+use super::{BoardToolSession, PendingVia};
 use crate::app::Signex;
 use crate::app::pcb_tools::BoardPlaceTool;
 use crate::app::state::pcb_edit::CheckedStep;
-
-/// A via placed at the route's current anchor by a layer-switch scroll before
-/// any leg is routed on the new layer. Scrolling again at the same anchor
-/// updates its span (or removes it on returning to `from_layer`) so multiple
-/// notches never stack duplicate vias. `confirmed` tracks whether the user
-/// already clicked on the via so the first click confirms it and keeps routing,
-/// while a second click on the same point ends the route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AnchorVia {
-    pub via_id: Uuid,
-    pub from_layer: CopperLayer,
-    pub point_count: usize,
-    pub confirmed: bool,
-}
 
 /// Cached [`RouteIndex`] for a `(board_revision, draft)` pair so pointer
 /// moves reuse the board's spatial index instead of cloning `PcbBoard` and
@@ -93,8 +79,6 @@ pub struct RouterState {
     /// Gloss while routing (#3498): the rules the tracks were laid with
     /// and the glossed copy drawn; the draft itself is never glossed.
     pub gloss: RouteGlossState,
-    /// Layer-change via placed at the current anchor via Ctrl+Shift+scroll.
-    pub anchor_via: Option<AnchorVia>,
     /// Cached spatial index for the current `(revision, draft)`.
     pub world_cache: Option<CachedRouteIndex>,
 }
@@ -135,6 +119,7 @@ pub struct PreviewKey {
     pub corner: CornerRule,
     pub mode: RouteMode,
     pub layer: CopperLayer,
+    pub pending_via: Option<PendingVia>,
 }
 
 /// How ending a route went.
@@ -165,24 +150,11 @@ impl Signex {
             self.start_route(at, layer);
             return;
         };
+        if let Some(pending) = self.own_board_tool().and_then(|s| s.pending_via) {
+            self.router_place_pending_via(at, pending);
+            return;
+        }
         if self.clicks_run_end(at, anchor) {
-            // Confirming a via just placed by Ctrl+Shift+scroll keeps routing
-            // alive on the target layer (Altium pattern); a later click on the
-            // route's end still finishes it.
-            let confirming_via = self.own_board_tool().is_some_and(|session| {
-                let count = session.points.len();
-                session
-                    .router
-                    .as_ref()
-                    .and_then(|r| r.anchor_via)
-                    .is_some_and(|av| av.point_count == count && !av.confirmed)
-            });
-            if confirming_via {
-                if let Some(av) = self.own_router_mut().and_then(|r| r.anchor_via.as_mut()) {
-                    av.confirmed = true;
-                }
-                return;
-            }
             // A second click on the route's end finishes it.
             self.end_route_shape();
             return;
@@ -267,7 +239,6 @@ impl Signex {
                     router.gloss.record(&leg, corner.mode);
                     router.draft.add(leg);
                 }
-                router.anchor_via = None;
                 router.refused = false;
                 router.joined.extend(joined.as_ref().map(|(join, _)| *join));
                 router
@@ -347,7 +318,6 @@ impl Signex {
                 joined: Vec::new(),
                 joined_lines: Vec::new(),
                 gloss: RouteGlossState::default(),
-                anchor_via: None,
                 world_cache: None,
             });
         }
@@ -483,7 +453,7 @@ impl Signex {
                 session.points.clear();
                 session.route = None;
                 session.router = None;
-                session.anchor_via_point = None;
+                session.pending_via = None;
             }
             app.interaction_state.route_page.end_route();
             app.interaction_state.pcb_ratsnest.clear_route();
@@ -597,7 +567,7 @@ impl Signex {
     /// Populate `router.world_cache` for the live board revision and current
     /// draft when absent or stale, so preview moves and clicks reuse the same
     /// `RouteIndex` without cloning `PcbBoard` or rebuilding the R-tree.
-    fn ensure_router_world_cache(&mut self) {
+    pub(super) fn ensure_router_world_cache(&mut self) {
         let built = (|| {
             let session = self.own_board_tool()?;
             let router = session.router.as_ref()?;
@@ -640,12 +610,16 @@ impl Signex {
             corner: interaction.board_corner_rule(),
             mode: interaction.route_mode,
             layer: self.active_copper_layer()?,
+            pending_via: session.pending_via,
         })
     }
 
     /// The leg on the pointer; when there is none, why, and the straight
     /// legs it was aimed along, so the preview never just vanishes.
     fn preview_leg(&self, key: PreviewKey) -> RouterPreview {
+        if let Some(pending) = key.pending_via {
+            return self.router_preview_pending_via(key, pending);
+        }
         let mut out = RouterPreview {
             key,
             leg: None,
@@ -739,6 +713,8 @@ impl Signex {
             let mut next = RouteDraft::default();
             next.add(leg);
             draw_into(&next, preview);
+        }
+        if held.refused.is_none() {
             preview.vias.extend(held.end_via.iter().cloned());
         }
     }
@@ -781,7 +757,7 @@ pub(super) fn route_on(
     route_on_revision(board, router, router.revision, leg, modes, ids)
 }
 
-fn route_on_revision(
+pub(super) fn route_on_revision(
     board: &PcbBoard,
     router: &RouterState,
     revision: u64,
