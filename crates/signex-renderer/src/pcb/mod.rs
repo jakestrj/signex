@@ -36,6 +36,8 @@ pub struct TraceInput {
     pub net: u32,
     /// Copper off the active layer, drawn faint.
     pub dimmed: bool,
+    /// Inactive layer drawn desaturated in Single-Layer `Mono` mode.
+    pub mono: bool,
     /// Whose colour it is drawn in.
     pub ink: CopperInk,
     /// The View Options row it belongs to, Tracks or Arcs: its
@@ -55,6 +57,8 @@ pub struct ViaInput {
     pub net: u32,
     /// Copper off the active layer, drawn faint.
     pub dimmed: bool,
+    /// Inactive layer drawn desaturated in Single-Layer `Mono` mode.
+    pub mono: bool,
     pub ink: CopperInk,
     /// The active copper layer when the via has copper there: its ring is
     /// painted in that layer's colour. View-time only; `ink` stays the
@@ -79,6 +83,8 @@ pub struct PadInput {
     pub net: u32,
     /// Copper off the active layer, drawn faint.
     pub dimmed: bool,
+    /// Inactive layer drawn desaturated in Single-Layer `Mono` mode.
+    pub mono: bool,
     pub ink: CopperInk,
     /// The active copper layer for a plated through-hole pad: its copper is
     /// painted in that layer's colour. View-time only, as on [`ViaInput`].
@@ -98,6 +104,8 @@ pub struct ZonePolygonInput {
     pub source_order: usize,
     /// Copper off the active layer, drawn faint.
     pub dimmed: bool,
+    /// Inactive layer drawn desaturated in Single-Layer `Mono` mode.
+    pub mono: bool,
     pub ink: CopperInk,
     /// A pour's computed copper, drawn instead of filling the outline
     /// (which is then only stroked); `None` for a zone whose copper is its
@@ -228,7 +236,9 @@ mod still;
 mod used_layers;
 mod zone_fill;
 pub use board_features::{BoardFeaturesInput, HoleInput, PocketInput};
-pub use board_paint::{BoardObject, BoardPaint, NetFocus};
+pub use board_paint::{
+    BoardObject, BoardPaint, DEFAULT_DIMMED_PERCENT, DEFAULT_HIGHLIGHTED_PERCENT, NetFocus,
+};
 use emit::*;
 pub use footprint_text::{FootprintTextInput, TextFace};
 pub(crate) use graphics::arc_points;
@@ -243,7 +253,8 @@ pub use layer_sets::{
     listed_layers,
 };
 pub use layer_view::{
-    BOARD_OUTLINE, DIMMED_ALPHA, Emphasis, PcbLayerView, board_paint, pad_layer_names, zone_object,
+    BOARD_OUTLINE, BoardViewOption, BoardViewOptions, DIMMED_ALPHA, Emphasis, PcbLayerView,
+    SingleLayerMode, board_paint, pad_layer_names, zone_object,
 };
 pub use not_fitted::{NotFittedInput, NotFittedMark};
 pub use ratsnest::ratsnest_inputs;
@@ -537,6 +548,7 @@ mod tests {
                     width_mm: 0.25,
                     net,
                     dimmed: false,
+                    mono: false,
                     ink: CopperInk::Unknown,
                     object: super::BoardObject::Tracks,
                     flat_ends: false,
@@ -566,6 +578,7 @@ mod tests {
                     drill_mm,
                     net: 1,
                     dimmed: false,
+                    mono: false,
                     ink: CopperInk::Unknown,
                     shown_on: None,
                 }],
@@ -602,6 +615,7 @@ mod tests {
                     drill_mm,
                     net: 1,
                     dimmed: false,
+                    mono: false,
                     ink: CopperInk::Unknown,
                     shown_on: None,
                 }],
@@ -714,6 +728,7 @@ mod tests {
                 layer_name: "f.cu".to_string(),
                 source_order: 2,
                 dimmed: false,
+                mono: false,
                 ink: CopperInk::Unknown,
                 fill: None,
                 shelved: false,
@@ -729,6 +744,7 @@ mod tests {
                 layer_name: "f.cu".to_string(),
                 source_order: 1,
                 dimmed: false,
+                mono: false,
                 ink: CopperInk::Unknown,
                 fill: None,
                 shelved: false,
@@ -744,6 +760,7 @@ mod tests {
                 layer_name: "f.cu".to_string(),
                 source_order: 0,
                 dimmed: false,
+                mono: false,
                 ink: CopperInk::Unknown,
                 fill: None,
                 shelved: false,

@@ -272,8 +272,38 @@ fn single_layer_mode_draws_only_the_active_layer() {
     assert!(snapshot.vias.is_empty(), "a via reaches no overlay");
 
     view.toggle_single_layer();
+    assert_eq!(
+        view.single_layer_mode(),
+        SingleLayerMode::Mono,
+        "second toggle enters Mono mode"
+    );
+    assert!(view.single_layer());
+    view.set_active(TOP);
+    let snapshot = PcbSnapshot::from_board_with_view(&board, &view);
+    assert_eq!(
+        snapshot.traces.len(),
+        3,
+        "Mono keeps inactive layers visible"
+    );
+    let bottom_trace = snapshot.traces.iter().find(|t| t.net == 2).unwrap();
+    let top_trace = snapshot.traces.iter().find(|t| t.net == 1).unwrap();
+    assert!(bottom_trace.mono && bottom_trace.dimmed);
+    assert!(!top_trace.mono && !top_trace.dimmed);
+    let theme = ResolvedTheme::builtin_default();
+    let mut scene = Scene::default();
+    super::super::PcbRenderer::build_scene(&snapshot, &theme, DirtyFlags::LINES, &mut scene);
+    let bottom_idx = snapshot.traces.iter().position(|t| t.net == 2).unwrap();
+    let c = scene.lines[bottom_idx].color;
+    assert!(
+        (c[0] - c[1]).abs() < 1e-5 && (c[1] - c[2]).abs() < 1e-5,
+        "Mono emits desaturated grayscale for inactive copper: {c:?}"
+    );
+
+    view.toggle_single_layer();
+    assert_eq!(view.single_layer_mode(), SingleLayerMode::Off);
     let snapshot = PcbSnapshot::from_board_with_view(&board, &view);
     assert_eq!(snapshot.traces.len(), 3, "off again, everything is drawn");
+    assert!(snapshot.traces.iter().all(|t| !t.mono));
 }
 
 fn smd_pad_board() -> PcbBoard {

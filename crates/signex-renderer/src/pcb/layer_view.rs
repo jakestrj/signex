@@ -30,6 +30,152 @@ pub const DIMMED_ALPHA: f32 = 0.35;
 /// The Board Outline row, defined with the layer types (#2562).
 pub use signex_types::pcb_layer::BOARD_OUTLINE;
 
+/// Single-layer display mode:
+/// - `Off`: all non-hidden layers are drawn and hittable.
+/// - `On`: only the active layer (and board outline + through items reaching it)
+///   is drawn and hittable.
+/// - `Mono`: only the active layer is hittable and drawn in colour; other
+///   non-hidden layers are drawn desaturated/grayscale at dimmed opacity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SingleLayerMode {
+    #[default]
+    Off,
+    On,
+    Mono,
+}
+
+impl SingleLayerMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::On,
+            Self::On => Self::Mono,
+            Self::Mono => Self::Off,
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Mono => "mono",
+        }
+    }
+
+    pub fn from_token(s: &str) -> Option<Self> {
+        match s {
+            "off" => Some(Self::Off),
+            "on" => Some(Self::On),
+            "mono" => Some(Self::Mono),
+            _ => None,
+        }
+    }
+}
+
+/// Live checkboxes in View Options -> Additional Options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BoardViewOption {
+    PadNets,
+    PadNumbers,
+    ViaNets,
+    ViaSpan,
+    AllConnections,
+    NetColorOverride,
+    LayerColorsForConnections,
+    RepeatedNetNames,
+}
+
+impl BoardViewOption {
+    pub const ALL: [Self; 8] = [
+        Self::PadNets,
+        Self::PadNumbers,
+        Self::ViaNets,
+        Self::ViaSpan,
+        Self::AllConnections,
+        Self::NetColorOverride,
+        Self::LayerColorsForConnections,
+        Self::RepeatedNetNames,
+    ];
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::PadNets => "pad_nets",
+            Self::PadNumbers => "pad_numbers",
+            Self::ViaNets => "via_nets",
+            Self::ViaSpan => "via_span",
+            Self::AllConnections => "all_connections",
+            Self::NetColorOverride => "net_color_override",
+            Self::LayerColorsForConnections => "layer_colors_for_connections",
+            Self::RepeatedNetNames => "repeated_net_names",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|opt| opt.token() == token)
+    }
+}
+
+/// Per-board additional view options (View Options -> Additional Options).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BoardViewOptions {
+    pub pad_nets: bool,
+    pub pad_numbers: bool,
+    pub via_nets: bool,
+    pub via_span: bool,
+    pub all_connections: bool,
+    pub net_color_override: bool,
+    pub layer_colors_for_connections: bool,
+    pub repeated_net_names: bool,
+}
+
+impl BoardViewOptions {
+    pub fn get(self, option: BoardViewOption) -> bool {
+        match option {
+            BoardViewOption::PadNets => self.pad_nets,
+            BoardViewOption::PadNumbers => self.pad_numbers,
+            BoardViewOption::ViaNets => self.via_nets,
+            BoardViewOption::ViaSpan => self.via_span,
+            BoardViewOption::AllConnections => self.all_connections,
+            BoardViewOption::NetColorOverride => self.net_color_override,
+            BoardViewOption::LayerColorsForConnections => self.layer_colors_for_connections,
+            BoardViewOption::RepeatedNetNames => self.repeated_net_names,
+        }
+    }
+
+    pub fn set(&mut self, option: BoardViewOption, on: bool) {
+        let slot = match option {
+            BoardViewOption::PadNets => &mut self.pad_nets,
+            BoardViewOption::PadNumbers => &mut self.pad_numbers,
+            BoardViewOption::ViaNets => &mut self.via_nets,
+            BoardViewOption::ViaSpan => &mut self.via_span,
+            BoardViewOption::AllConnections => &mut self.all_connections,
+            BoardViewOption::NetColorOverride => &mut self.net_color_override,
+            BoardViewOption::LayerColorsForConnections => &mut self.layer_colors_for_connections,
+            BoardViewOption::RepeatedNetNames => &mut self.repeated_net_names,
+        };
+        *slot = on;
+    }
+
+    pub fn toggle(&mut self, option: BoardViewOption) {
+        let on = !self.get(option);
+        self.set(option, on);
+    }
+
+    pub fn count_on(self) -> u32 {
+        BoardViewOption::ALL
+            .into_iter()
+            .filter(|&opt| self.get(opt))
+            .count() as u32
+    }
+
+    pub fn any_copper_label(self) -> bool {
+        self.pad_nets
+            || self.pad_numbers
+            || self.via_nets
+            || self.via_span
+            || self.repeated_net_names
+    }
+}
+
 /// How an item stands against the active copper layer. Drawn in this order,
 /// so the active layer ends up on top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,9 +199,11 @@ pub struct PcbLayerView {
     origin_marker_visible: bool,
     /// The orientation tile over the canvas (mockup row 194).
     orientation_tile_visible: bool,
-    /// Single-layer mode: only the active layer is drawn and hit, with the
-    /// board outline and the vias and through-hole pads that reach it.
-    single_layer: bool,
+    /// Single-layer mode: Off, On (hide inactive layers), or Mono (draw
+    /// inactive non-hidden layers monochrome & dimmed while non-hittable).
+    single_layer_mode: SingleLayerMode,
+    /// Additional view options (pad/via/track labels, net color override, etc.).
+    options: BoardViewOptions,
     /// The layer set the strip under the canvas lists (#2394); `None`:
     /// every layer.
     layer_set: Option<ShownLayerSet>,
@@ -83,7 +231,8 @@ impl Default for PcbLayerView {
             multi_layer_visible: true,
             origin_marker_visible: true,
             orientation_tile_visible: true,
-            single_layer: false,
+            single_layer_mode: SingleLayerMode::Off,
+            options: BoardViewOptions::default(),
             layer_set: None,
             highlighted: None,
             flipped: false,
@@ -198,7 +347,43 @@ impl PcbLayerView {
     /// mode the active layer or the board outline.
     pub fn is_visible(&self, layer: PcbLayer) -> bool {
         !self.is_hidden(layer)
-            && (!self.single_layer || layer == self.active || layer == BOARD_OUTLINE)
+            && (self.single_layer_mode == SingleLayerMode::Off
+                || layer == self.active
+                || layer == BOARD_OUTLINE)
+    }
+
+    /// Whether any layer in `names` is not explicitly hidden by its eye.
+    pub(super) fn any_not_hidden(&self, names: &[String]) -> bool {
+        names.is_empty()
+            || names
+                .iter()
+                .any(|name| parse_pcb_layer(name).is_none_or(|layer| !self.is_hidden(layer)))
+    }
+
+    /// Whether an item on `names` should be drawn desaturated in `Mono` mode.
+    pub(super) fn drawn_in_mono(&self, names: &[String]) -> bool {
+        self.single_layer_mode == SingleLayerMode::Mono
+            && !self.shows_any(names)
+            && self.any_not_hidden(names)
+    }
+
+    /// Whether a via on `names` should be drawn desaturated in `Mono` mode.
+    pub(super) fn via_drawn_in_mono(&self, names: &[String]) -> bool {
+        self.single_layer_mode == SingleLayerMode::Mono
+            && self.multi_layer_visible
+            && !self.shows_through(names)
+            && self.any_not_hidden(names)
+    }
+
+    /// Whether a pad should be drawn desaturated in `Mono` mode.
+    pub(super) fn pad_drawn_in_mono(&self, footprint: &Footprint, pad: &Pad) -> bool {
+        if self.single_layer_mode != SingleLayerMode::Mono || self.shows_pad(footprint, pad) {
+            return false;
+        }
+        if is_through_pad(pad) && !self.multi_layer_visible {
+            return false;
+        }
+        self.any_not_hidden(pad_layer_names(footprint, pad))
     }
 
     /// Hide `layer`, or show it again.
@@ -320,6 +505,16 @@ impl PcbLayerView {
         self.paint.set_transparency(kind, percent);
     }
 
+    /// Draw dimmed objects (inactive layers, Show only unrouted) at `percent` opacity.
+    pub fn set_dimmed_percent(&mut self, percent: u8) {
+        self.paint.set_dimmed_percent(percent);
+    }
+
+    /// Draw highlighted-net overlays at `percent` opacity.
+    pub fn set_highlighted_percent(&mut self, percent: u8) {
+        self.paint.set_highlighted_percent(percent);
+    }
+
     /// Whether objects of `kind` are drawn and hit.
     pub fn shows_object(&self, kind: BoardObject) -> bool {
         !self.hidden_objects.contains(&kind)
@@ -352,13 +547,33 @@ impl PcbLayerView {
         !self.hidden.is_empty() || !self.multi_layer_visible
     }
 
-    /// Whether only the active layer is drawn.
+    /// Whether single-layer mode (`On` or `Mono`) is active.
     pub fn single_layer(&self) -> bool {
-        self.single_layer
+        self.single_layer_mode != SingleLayerMode::Off
+    }
+
+    pub fn single_layer_mode(&self) -> SingleLayerMode {
+        self.single_layer_mode
+    }
+
+    pub fn set_single_layer_mode(&mut self, mode: SingleLayerMode) {
+        self.single_layer_mode = mode;
     }
 
     pub fn toggle_single_layer(&mut self) {
-        self.single_layer = !self.single_layer;
+        self.single_layer_mode = self.single_layer_mode.next();
+    }
+
+    pub fn options(&self) -> BoardViewOptions {
+        self.options
+    }
+
+    pub fn set_view_option(&mut self, option: BoardViewOption, on: bool) {
+        self.options.set(option, on);
+    }
+
+    pub fn toggle_view_option(&mut self, option: BoardViewOption) {
+        self.options.toggle(option);
     }
 
     /// Whether vias and through-hole pads (the Multi-Layer row) are shown.
@@ -378,7 +593,7 @@ impl PcbLayerView {
     }
 
     fn shows_through(&self, names: &[String]) -> bool {
-        if !self.single_layer {
+        if self.single_layer_mode == SingleLayerMode::Off {
             return self.shows_any(names);
         }
         match (self.active_copper(), copper_span(names)) {
@@ -455,7 +670,7 @@ impl PcbLayerView {
         if copper.peek().is_none() {
             return self.shows_any(names);
         }
-        if through && self.single_layer {
+        if through && self.single_layer_mode != SingleLayerMode::Off {
             return self.shows_through(names);
         }
         copper.any(|layer| self.is_visible(PcbLayer::Copper(layer)))
@@ -580,7 +795,9 @@ impl PcbSnapshot {
         let dimmed = |uuid: &uuid::Uuid| left_out(uuid) && style.greys();
         let dropped = |uuid: &uuid::Uuid| left_out(uuid) && !style.draws_body();
         let unnamed = |uuid: &uuid::Uuid| left_out(uuid) && !style.draws_designator();
-        let shown = |names: &[String]| view.is_none_or(|v| v.shows_any(names));
+        let shown =
+            |names: &[String]| view.is_none_or(|v| v.shows_any(names) || v.drawn_in_mono(names));
+        let is_mono = |names: &[String]| view.is_some_and(|v| v.drawn_in_mono(names));
         let object = |kind| view.is_none_or(|v| v.shows_object(kind));
         let flipped = view.is_some_and(PcbLayerView::flipped);
 
@@ -588,9 +805,12 @@ impl PcbSnapshot {
         for segment in &board.segments {
             let names = std::slice::from_ref(&segment.layer);
             if object(BoardObject::Tracks) && shown(names) {
+                let mono = is_mono(names);
                 let (how, ink) = classify(view, names, false);
+                let how = if mono { Emphasis::Dimmed } else { how };
                 for mut trace in segment_traces(segment) {
                     trace.dimmed = how == Emphasis::Dimmed;
+                    trace.mono = mono;
                     trace.ink = ink;
                     traces.push((how, trace));
                 }
@@ -605,9 +825,12 @@ impl PcbSnapshot {
         {
             let names = std::slice::from_ref(&arc.layer);
             if object(BoardObject::Arcs) && shown(names) {
+                let mono = is_mono(names);
                 let (how, ink) = classify(view, names, false);
+                let how = if mono { Emphasis::Dimmed } else { how };
                 for mut trace in arc_traces(arc) {
                     trace.dimmed = how == Emphasis::Dimmed;
+                    trace.mono = mono;
                     trace.ink = ink;
                     traces.push((how, trace));
                 }
@@ -615,11 +838,23 @@ impl PcbSnapshot {
         }
         let mut vias = Vec::new();
         for via in &board.vias {
-            if view.is_none_or(|v| v.shows_object(BoardObject::Vias) && v.shows_via(&via.layers)) {
+            let show_normal =
+                view.is_none_or(|v| v.shows_object(BoardObject::Vias) && v.shows_via(&via.layers));
+            let mono = !show_normal
+                && view.is_some_and(|v| {
+                    v.shows_object(BoardObject::Vias) && v.via_drawn_in_mono(&via.layers)
+                });
+            if show_normal || mono {
                 let (how, ink) = classify(view, &via.layers, true);
-                let reached = active_in_span(view, &via.layers);
+                let how = if mono { Emphasis::Dimmed } else { how };
+                let reached = if mono {
+                    None
+                } else {
+                    active_in_span(view, &via.layers)
+                };
                 let mut input = via_from_board_via(via, reached);
                 input.dimmed = how == Emphasis::Dimmed;
+                input.mono = mono;
                 input.ink = ink;
                 input.shown_on = reached;
                 vias.push((how, input));
@@ -682,10 +917,13 @@ impl PcbSnapshot {
             if input.rule_area {
                 rule_areas.push(input);
             } else {
+                let mono = is_mono(names);
                 let (how, ink) = classify(view, names, false);
+                let how = if mono { Emphasis::Dimmed } else { how };
                 zone_emphasis[source_order] = how;
                 input.ink = ink;
                 input.dimmed = zone_emphasis[source_order] == Emphasis::Dimmed;
+                input.mono = mono;
                 zones.push(input);
             }
         }
@@ -756,16 +994,28 @@ pub(super) fn footprint_pads(
 ) -> Vec<(Emphasis, PadInput)> {
     let mut pads = Vec::new();
     for pad in &footprint.pads {
-        if view.is_some_and(|v| !v.shows_pad(footprint, pad)) {
+        let show_normal = view.is_none_or(|v| v.shows_pad(footprint, pad));
+        let mono = !show_normal && view.is_some_and(|v| v.pad_drawn_in_mono(footprint, pad));
+        if !show_normal && !mono {
             continue;
         }
         let names = pad_layer_names(footprint, pad);
         let (how, ink) = classify(view, names, is_through_pad(pad));
-        let shown_on = active_on_through_pad(view, pad);
+        let how = if mono { Emphasis::Dimmed } else { how };
+        let shown_on = if mono {
+            None
+        } else {
+            active_on_through_pad(view, pad)
+        };
         // Another pad shows a per-layer size only on a layer it reaches.
-        let size_layer = shown_on.or_else(|| active_in_span(view, names));
+        let size_layer = if mono {
+            None
+        } else {
+            shown_on.or_else(|| active_in_span(view, names))
+        };
         if let Some(mut input) = pad_from_footprint(footprint, pad, size_layer) {
             input.dimmed = how == Emphasis::Dimmed;
+            input.mono = mono;
             input.ink = ink;
             input.shown_on = shown_on;
             pads.push((how, input));

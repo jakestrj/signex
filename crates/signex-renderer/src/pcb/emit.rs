@@ -37,6 +37,7 @@ fn traces_of(
             width_mm,
             net,
             dimmed: false,
+            mono: false,
             ink: CopperInk::Unknown,
             object,
             flat_ends: !piece.is_round,
@@ -67,6 +68,7 @@ pub(super) fn via_from_board_via(
         drill_mm,
         net: via.net,
         dimmed: false,
+        mono: false,
         ink: CopperInk::Unknown,
         shown_on: None,
     }
@@ -116,6 +118,7 @@ pub(super) fn pad_from_footprint(
         drill_outline: pad_slot_outline(footprint, pad),
         net: pad.net.as_ref().map_or(0, |net| net.number),
         dimmed: false,
+        mono: false,
         ink: CopperInk::Unknown,
         shown_on: None,
     })
@@ -161,6 +164,7 @@ pub(super) fn zone_from_board_zone(
         layer_name,
         source_order,
         dimmed: false,
+        mono: false,
         ink: CopperInk::Unknown,
         fill: zone.is_pour().then(Vec::new),
         shelved: zone.is_shelved_pour(),
@@ -234,12 +238,45 @@ pub(super) fn pad_alpha_mul(pad_type: PadType) -> f32 {
 }
 
 /// `color` faint when `dimmed`: copper off the active layer.
-pub(super) fn dim_if(color: [f32; 4], dimmed: bool) -> [f32; 4] {
+pub(super) fn dim_if(theme: &ResolvedTheme, color: [f32; 4], dimmed: bool) -> [f32; 4] {
     if dimmed {
-        with_alpha_mul(color, DIMMED_ALPHA)
+        with_alpha_mul(color, theme.paint().dimmed_opacity())
     } else {
         color
     }
+}
+
+/// Convert `color` to monochrome luminance scaled by `dimmed_opacity` when
+/// `mono` is set (Single-Layer `Mono` mode); otherwise apply `dim_if`.
+pub(super) fn mono_or_dim(
+    theme: &ResolvedTheme,
+    color: [f32; 4],
+    dimmed: bool,
+    mono: bool,
+) -> [f32; 4] {
+    if mono {
+        let l = (0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]).clamp(0.0, 1.0);
+        with_alpha_mul([l, l, l, color[3]], theme.paint().dimmed_opacity())
+    } else {
+        dim_if(theme, color, dimmed)
+    }
+}
+
+/// Copper base colour with optional Net Color Override when not monochrome.
+fn net_copper_color(
+    theme: &ResolvedTheme,
+    ink: CopperInk,
+    fallback: ColorSlot,
+    net: u32,
+    mono: bool,
+) -> [f32; 4] {
+    if !mono
+        && net != 0
+        && let Some(override_c) = theme.paint().net_color(net)
+    {
+        return override_c;
+    }
+    copper_color(theme, ink, fallback)
 }
 
 pub(super) fn with_alpha_mul(mut color: [f32; 4], alpha_mul: f32) -> [f32; 4] {
@@ -318,13 +355,13 @@ pub(super) fn emit_traces(snapshot: &PcbSnapshot, theme: &ResolvedTheme, scene: 
             theme,
             trace.object,
             trace.net,
-            copper_color(theme, trace.ink, ColorSlot::Wire),
+            net_copper_color(theme, trace.ink, ColorSlot::Wire, trace.net, trace.mono),
         );
         scene.lines.push(LineSegment {
             p0: trace.p0,
             p1: trace.p1,
             width: trace.width_mm,
-            color: dim_if(color, trace.dimmed),
+            color: mono_or_dim(theme, color, trace.dimmed, trace.mono),
             // Bit 0 of `style` is the dash flag. A trace's net, if it is ever
             // encoded here, goes above bit 8 like the ratsnest's.
             style: if trace.flat_ends {
@@ -350,7 +387,13 @@ pub(super) fn emit_vias(snapshot: &PcbSnapshot, theme: &ResolvedTheme, scene: &m
             theme,
             BoardObject::Vias,
             via.net,
-            copper_color(theme, via.ink.painted(via.shown_on), ColorSlot::Junction),
+            net_copper_color(
+                theme,
+                via.ink.painted(via.shown_on),
+                ColorSlot::Junction,
+                via.net,
+                via.mono,
+            ),
         );
 
         // A drill as wide as the via leaves no copper: all of it is hole.
@@ -369,7 +412,7 @@ pub(super) fn emit_vias(snapshot: &PcbSnapshot, theme: &ResolvedTheme, scene: &m
             center: via.center,
             radius: (outer + hole) * 0.5,
             stroke_width: outer - hole,
-            color: dim_if(color, via.dimmed),
+            color: mono_or_dim(theme, color, via.dimmed, via.mono),
         });
         // The drill shows as an opening, not the trace under it.
         if hole > 0.0 {
@@ -438,11 +481,19 @@ pub(super) fn emit_static_polygons(
             theme,
             BoardObject::Pads,
             pad.net,
-            copper_color(theme, pad.ink.painted(pad.shown_on), ColorSlot::Pin),
+            net_copper_color(
+                theme,
+                pad.ink.painted(pad.shown_on),
+                ColorSlot::Pin,
+                pad.net,
+                pad.mono,
+            ),
         );
-        let fill_color = dim_if(
+        let fill_color = mono_or_dim(
+            theme,
             with_alpha_mul(copper, pad_alpha_mul(pad.pad_type)),
             pad.dimmed,
+            pad.mono,
         );
         scene.top_polygons.push(GpuPolygon {
             holes: Vec::new(),
@@ -464,23 +515,24 @@ pub(super) fn emit_static_polygons(
     }
 
     for zone in &snapshot.zones {
-        let fill = dim_if(
+        let base_fill = net_copper_color(theme, zone.ink, ColorSlot::Ghost, zone.net, zone.mono);
+        let base_edge = net_copper_color(theme, zone.ink, ColorSlot::Bus, zone.net, zone.mono);
+        let fill = mono_or_dim(
+            theme,
             net_faded(
                 theme,
                 zone.object,
                 zone.net,
-                with_alpha_mul(copper_color(theme, zone.ink, ColorSlot::Ghost), 0.38),
+                with_alpha_mul(base_fill, 0.38),
             ),
             zone.dimmed,
+            zone.mono,
         );
-        let edge = dim_if(
-            net_faded(
-                theme,
-                zone.object,
-                zone.net,
-                copper_color(theme, zone.ink, ColorSlot::Bus),
-            ),
+        let edge = mono_or_dim(
+            theme,
+            net_faded(theme, zone.object, zone.net, base_edge),
             zone.dimmed,
+            zone.mono,
         );
         // A shelved pour (#2523): its outline dashed, nothing filled.
         if zone.shelved {
@@ -698,7 +750,11 @@ pub(super) fn emit_overlays(snapshot: &PcbSnapshot, theme: &ResolvedTheme, scene
     // The crosses over not-fitted footprints, over their drawings (#3152).
     super::not_fitted::emit(&snapshot.not_fitted, theme, scene);
 
-    let ratsnest_color = with_alpha_mul(theme.color(ColorSlot::Ratsnest), 0.72);
+    let ratsnest_base = match theme.paint().connection_layer() {
+        Some(layer) => copper_color(theme, CopperInk::Layer(layer), ColorSlot::Ratsnest),
+        None => theme.color(ColorSlot::Ratsnest),
+    };
+    let ratsnest_color = with_alpha_mul(ratsnest_base, 0.72);
 
     for ratsnest in &snapshot.ratsnest_lines {
         scene.overlay_lines.push(LineSegment {

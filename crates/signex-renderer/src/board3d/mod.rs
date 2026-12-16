@@ -312,9 +312,7 @@ pub(crate) fn board_thickness_mm(board: &PcbBoard) -> f64 {
 /// has on the layer being worked on.
 fn all_layers_of(view: &PcbLayerView) -> PcbLayerView {
     let mut view = view.clone();
-    if view.single_layer() {
-        view.toggle_single_layer();
-    }
+    view.set_single_layer_mode(crate::pcb::SingleLayerMode::Off);
     view.set_active(BOARD_OUTLINE);
     view
 }

@@ -13,6 +13,7 @@ fn trace(net: u32) -> TraceInput {
         width_mm: 0.25,
         net,
         dimmed: false,
+        mono: false,
         ink: CopperInk::Unknown,
         object: BoardObject::Tracks,
         flat_ends: false,
@@ -26,6 +27,7 @@ fn via(net: u32) -> ViaInput {
         drill_mm: 0.0,
         net,
         dimmed: false,
+        mono: false,
         ink: CopperInk::Unknown,
         shown_on: None,
     }
@@ -41,6 +43,7 @@ fn pad(net: u32) -> PadInput {
         drill_outline: Vec::new(),
         net,
         dimmed: false,
+        mono: false,
         ink: CopperInk::Unknown,
         shown_on: None,
     }
@@ -57,6 +60,7 @@ fn zone(net: u32) -> ZonePolygonInput {
         layer_name: "top".to_string(),
         source_order: net as usize,
         dimmed: false,
+        mono: false,
         ink: CopperInk::Unknown,
         fill: None,
         shelved: false,

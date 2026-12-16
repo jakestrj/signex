@@ -6,8 +6,8 @@ use signex_gfx::primitive::polygon::GpuPolygon;
 use signex_gfx::scene::{DirtyFlags, Scene};
 use signex_gfx::style::ColorSlot;
 
+use super::RATSNEST_STYLE_DASHED;
 use super::emit::with_alpha_mul;
-use super::{DIMMED_ALPHA, RATSNEST_STYLE_DASHED};
 use crate::theme::ResolvedTheme;
 
 /// Fade the buckets of `scene` that `dirty` says were just rebuilt.
@@ -16,9 +16,10 @@ pub(super) fn dim_board(theme: &ResolvedTheme, dirty: DirtyFlags, scene: &mut Sc
         theme.color(ColorSlot::BoardArea),
         theme.color(ColorSlot::BoardOpening),
     ];
+    let dimmed_alpha = theme.paint().dimmed_opacity();
     let fade = |color: &mut [f32; 4]| {
         if !backdrop.contains(&*color) {
-            *color = with_alpha_mul(*color, DIMMED_ALPHA);
+            *color = with_alpha_mul(*color, dimmed_alpha);
         }
     };
     if dirty.contains(DirtyFlags::LINES) {
@@ -57,7 +58,7 @@ fn fade_polygons(polygons: &mut [GpuPolygon], fade: &impl Fn(&mut [f32; 4])) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pcb::{PcbLayerView, PcbRenderer, PcbSnapshot, RatsnestInput};
+    use crate::pcb::{DIMMED_ALPHA, PcbLayerView, PcbRenderer, PcbSnapshot, RatsnestInput};
     use crate::schematic::ViewRenderer;
     use signex_types::pcb::PcbBoard;
     use signex_types::theme::{ThemeId, canvas_colors};

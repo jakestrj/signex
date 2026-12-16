@@ -408,7 +408,11 @@ fn board_text(text: &BoardText, layer: PcbLayer) -> Option<FootprintTextInput> {
 /// line draws over the copper under it.
 pub(super) fn emit(graphics: &[GraphicInput], theme: &ResolvedTheme, scene: &mut Scene) {
     for graphic in graphics {
-        let color = dim_if(theme.board_layer_color(graphic.layer), graphic.dimmed);
+        let color = dim_if(
+            theme,
+            theme.board_layer_color(graphic.layer),
+            graphic.dimmed,
+        );
         let width = graphic.width_mm;
         match &graphic.shape {
             GraphicShapeInput::Line { p0, p1 } => {

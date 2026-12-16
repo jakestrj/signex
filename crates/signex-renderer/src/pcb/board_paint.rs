@@ -4,7 +4,9 @@
 //! app keeps it per board in the user's preferences, #2480); the colours
 //! are overrides on top of the one board palette.
 
-use signex_types::pcb_layer::{PcbLayer, TechnicalLayer};
+use std::collections::BTreeMap;
+
+use signex_types::pcb_layer::{CopperLayer, PcbLayer, TechnicalLayer};
 
 /// A kind of object on a board, as the View Options tab lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,13 +108,24 @@ impl BoardObject {
     }
 }
 
+/// Default opacity percent for dimmed (inactive-layer / only-unrouted) objects.
+pub const DEFAULT_DIMMED_PERCENT: u8 = 35;
+
+/// Default opacity percent for highlighted-net overlays.
+pub const DEFAULT_HIGHLIGHTED_PERCENT: u8 = 100;
+
 /// The colours and transparencies one board view draws with.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardPaint {
     /// A layer the user gave its own colour, opaque RGB.
     colours: Vec<(PcbLayer, [u8; 3])>,
     /// Per [`BoardObject`], in percent: 0 opaque, 100 invisible.
     transparency: [u8; BoardObject::ALL.len()],
+    /// Opacity percent for dimmed objects (inactive layers, Show only unrouted):
+    /// 0 invisible, 100 full brightness. Default is [`DEFAULT_DIMMED_PERCENT`] (35%).
+    dimmed_percent: u8,
+    /// Opacity percent for highlighted-net overlay: 0 faint, 100 full.
+    highlighted_percent: u8,
     /// Show only unrouted is on (mockup row 164): the board is drawn faint
     /// under its ratsnest. Set on a snapshot's paint only.
     board_dimmed: bool,
@@ -120,6 +133,27 @@ pub struct BoardPaint {
     /// drag or placement in progress. Copper on every other net is drawn
     /// dimmed by the Preferences ▸ PCB ▸ Display amount. Snapshot only.
     net_focus: Option<NetFocus>,
+    /// Per-net colour overrides from Net Classes when `Net Color Override` is
+    /// enabled in View Options.
+    net_colors: BTreeMap<u32, [u8; 3]>,
+    /// Tint ratsnest connection lines with the active copper layer's colour
+    /// when `Use Layer Colors for Connection Drawing` is enabled.
+    connection_layer: Option<CopperLayer>,
+}
+
+impl Default for BoardPaint {
+    fn default() -> Self {
+        Self {
+            colours: Vec::new(),
+            transparency: [0; BoardObject::ALL.len()],
+            dimmed_percent: DEFAULT_DIMMED_PERCENT,
+            highlighted_percent: DEFAULT_HIGHLIGHTED_PERCENT,
+            board_dimmed: false,
+            net_focus: None,
+            net_colors: BTreeMap::new(),
+            connection_layer: None,
+        }
+    }
 }
 
 /// The nets drawn at full brightness, and how much the rest of the copper
@@ -218,6 +252,64 @@ impl BoardPaint {
     /// The alpha factor `kind` is drawn with: 1 opaque, 0 invisible.
     pub fn opacity(&self, kind: BoardObject) -> f32 {
         1.0 - f32::from(self.transparency(kind)) / 100.0
+    }
+
+    /// Opacity percent for dimmed objects (inactive layers, Show only unrouted).
+    pub fn dimmed_percent(&self) -> u8 {
+        self.dimmed_percent
+    }
+
+    /// Set opacity percent for dimmed objects, clamped to 100 %.
+    pub fn set_dimmed_percent(&mut self, percent: u8) {
+        self.dimmed_percent = percent.min(100);
+    }
+
+    /// Alpha factor for dimmed objects: 0 invisible, 1 full brightness.
+    pub fn dimmed_opacity(&self) -> f32 {
+        f32::from(self.dimmed_percent) / 100.0
+    }
+
+    /// Set per-net colour overrides (active when `net_color_override` is on).
+    pub fn with_net_colors(mut self, colors: BTreeMap<u32, [u8; 3]>) -> Self {
+        self.net_colors = colors;
+        self
+    }
+
+    /// The net-class colour override for `net`, if enabled and present.
+    pub fn net_color(&self, net: u32) -> Option<[f32; 4]> {
+        let [r, g, b] = *self.net_colors.get(&net)?;
+        Some([
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+            1.0,
+        ])
+    }
+
+    /// Set the copper layer whose colour tints ratsnest connection lines.
+    pub fn with_connection_layer(mut self, layer: Option<CopperLayer>) -> Self {
+        self.connection_layer = layer;
+        self
+    }
+
+    /// The copper layer whose colour tints ratsnest connection lines, if any.
+    pub fn connection_layer(&self) -> Option<CopperLayer> {
+        self.connection_layer
+    }
+
+    /// Opacity percent for highlighted-net overlays.
+    pub fn highlighted_percent(&self) -> u8 {
+        self.highlighted_percent
+    }
+
+    /// Set opacity percent for highlighted-net overlays, clamped to 100 %.
+    pub fn set_highlighted_percent(&mut self, percent: u8) {
+        self.highlighted_percent = percent.min(100);
+    }
+
+    /// Alpha factor for highlighted-net overlays: 0 invisible, 1 full brightness.
+    pub fn highlighted_opacity(&self) -> f32 {
+        f32::from(self.highlighted_percent) / 100.0
     }
 
     /// Whether this paint draws exactly as the palette does.
