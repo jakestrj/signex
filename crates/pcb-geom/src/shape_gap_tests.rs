@@ -197,3 +197,81 @@ fn contact_precedes_a_sub_nm_gap_with_the_same_squared_floor() {
     assert!(tangent.is_nearer_than(&clear));
     assert!(!clear.is_nearer_than(&tangent));
 }
+
+#[test]
+fn violates_clearance_matches_overlaps_or_separation_for_all_shape_pairs() {
+    let shapes = [
+        Shape::Disc {
+            center: p(0, 0),
+            radius: 300_000,
+        },
+        Shape::Disc {
+            center: p(500_000, 100_000),
+            radius: 150_000,
+        },
+        Shape::Capsule {
+            a: p(0, 0),
+            b: p(1_000_000, 0),
+            radius: 125_000,
+        },
+        Shape::Capsule {
+            a: p(200_000, 350_000),
+            b: p(800_000, 350_000),
+            radius: 100_000,
+        },
+        Shape::Capsule {
+            a: p(500_000, -300_000),
+            b: p(500_000, 300_000),
+            radius: 50_000,
+        },
+        Shape::Capsule {
+            a: p(100_000, 100_000),
+            b: p(100_000, 100_000),
+            radius: 200_000,
+        },
+        Shape::Rect {
+            center: p(600_000, 600_000),
+            half_w: 300_000,
+            half_h: 200_000,
+            rotation_deg: 0.0,
+        },
+        Shape::Rect {
+            center: p(600_000, 600_000),
+            half_w: 300_000,
+            half_h: 200_000,
+            rotation_deg: 37.5,
+        },
+        // Degenerate flat rect (zero height)
+        Shape::Rect {
+            center: p(400_000, 200_000),
+            half_w: 250_000,
+            half_h: 0,
+            rotation_deg: 20.0,
+        },
+        Shape::RoundRect {
+            center: p(900_000, 300_000),
+            half_w: 400_000,
+            half_h: 250_000,
+            radius: 100_000,
+            rotation_deg: 45.0,
+        },
+        // Degenerate round-rect whose inset core collapses to a segment (capsule-like oval)
+        Shape::RoundRect {
+            center: p(300_000, 500_000),
+            half_w: 400_000,
+            half_h: 150_000,
+            radius: 150_000,
+            rotation_deg: 15.0,
+        },
+    ];
+    let limits = [-10_000, 0, 1, 50_000, 125_000, 200_000, 500_000, 3_000_000];
+    for a in &shapes {
+        for b in &shapes {
+            for &req in &limits {
+                let expected = a.overlaps(b) || a.separation(b).is_under(req);
+                let actual = a.violates_clearance(b, req);
+                assert_eq!(actual, expected, "mismatch for req={req}: a={a:?}, b={b:?}");
+            }
+        }
+    }
+}

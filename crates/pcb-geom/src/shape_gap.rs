@@ -7,7 +7,8 @@
 //! comparisons use the floor of the squared distance in nm².
 
 use crate::shape::{
-    Shape, SquaredBounds, closest_on_segment, segment_distance_bounds, segments_intersect, within,
+    Shape, SquaredBounds, closest_on_segment, orientation, segment_distance_bounds,
+    segments_intersect, within,
 };
 use crate::shape_overlap::{Core, inside_convex, separated};
 use crate::units::PointNm;
@@ -89,6 +90,182 @@ impl Shape {
             between: (PointNm::ORIGIN, PointNm::ORIGIN),
         })
     }
+
+    /// Whether `self` and `other` overlap or come strictly closer than
+    /// `required` nm: equivalent to `self.overlaps(other) ||
+    /// self.separation(other).is_under(required)`, with zero-allocation fast
+    /// paths for discs, capsules, rectangles and rounded rectangles.
+    pub fn violates_clearance(&self, other: &Shape, required: i64) -> bool {
+        match (self, other) {
+            (
+                Shape::Disc {
+                    center: a,
+                    radius: ra,
+                },
+                Shape::Disc {
+                    center: c,
+                    radius: rb,
+                },
+            ) => bounds_too_close(
+                SquaredBounds::exact(a.distance_sq(*c)),
+                (*ra).max(0) + (*rb).max(0),
+                required,
+            ),
+            (
+                Shape::Disc {
+                    center: a,
+                    radius: ra,
+                },
+                Shape::Capsule {
+                    a: c,
+                    b: d,
+                    radius: rb,
+                },
+            )
+            | (
+                Shape::Capsule {
+                    a: c,
+                    b: d,
+                    radius: rb,
+                },
+                Shape::Disc {
+                    center: a,
+                    radius: ra,
+                },
+            ) => bounds_too_close(
+                segment_distance_bounds(*c, *d, *a),
+                (*ra).max(0) + (*rb).max(0),
+                required,
+            ),
+            (
+                Shape::Capsule { a, b, radius: ra },
+                Shape::Capsule {
+                    a: c,
+                    b: d,
+                    radius: rb,
+                },
+            ) => stadium_vs_stadium(*a, *b, *ra, *c, *d, *rb, required),
+            (
+                Shape::Disc { center, radius: ra },
+                rect @ (Shape::Rect { .. } | Shape::RoundRect { .. }),
+            )
+            | (
+                rect @ (Shape::Rect { .. } | Shape::RoundRect { .. }),
+                Shape::Disc { center, radius: ra },
+            ) => {
+                let (corners, rb) = rect_core_corners(rect);
+                stadium_vs_quad(*center, *center, *ra, corners, rb, required)
+            }
+            (
+                Shape::Capsule { a, b, radius: ra },
+                rect @ (Shape::Rect { .. } | Shape::RoundRect { .. }),
+            )
+            | (
+                rect @ (Shape::Rect { .. } | Shape::RoundRect { .. }),
+                Shape::Capsule { a, b, radius: ra },
+            ) => {
+                let (corners, rb) = rect_core_corners(rect);
+                stadium_vs_quad(*a, *b, *ra, corners, rb, required)
+            }
+            _ => {
+                self.overlaps(other) || (required > 0 && self.separation(other).is_under(required))
+            }
+        }
+    }
+}
+
+#[inline]
+fn bounds_too_close(dist_sq: SquaredBounds, sum_radii: i64, required: i64) -> bool {
+    if required <= 0 {
+        within(dist_sq.ceil, sum_radii)
+    } else {
+        let reach = i128::from(sum_radii.max(0)) + i128::from(required);
+        dist_sq.floor < reach * reach
+    }
+}
+
+#[inline]
+fn stadium_vs_stadium(
+    a: PointNm,
+    b: PointNm,
+    ra: i64,
+    c: PointNm,
+    d: PointNm,
+    rb: i64,
+    required: i64,
+) -> bool {
+    let sum_r = ra.max(0) + rb.max(0);
+    if a == b {
+        return if c == d {
+            bounds_too_close(SquaredBounds::exact(a.distance_sq(c)), sum_r, required)
+        } else {
+            bounds_too_close(segment_distance_bounds(c, d, a), sum_r, required)
+        };
+    }
+    if c == d {
+        return bounds_too_close(segment_distance_bounds(a, b, c), sum_r, required);
+    }
+    segments_intersect(a, b, c, d)
+        || bounds_too_close(segment_distance_bounds(c, d, a), sum_r, required)
+        || bounds_too_close(segment_distance_bounds(c, d, b), sum_r, required)
+        || bounds_too_close(segment_distance_bounds(a, b, c), sum_r, required)
+        || bounds_too_close(segment_distance_bounds(a, b, d), sum_r, required)
+}
+
+#[inline]
+fn rect_core_corners(shape: &Shape) -> ([PointNm; 4], i64) {
+    match *shape {
+        Shape::Rect { .. } => (shape.box_corners(), 0),
+        Shape::RoundRect {
+            center,
+            half_w,
+            half_h,
+            radius,
+            rotation_deg,
+        } => (
+            Shape::Rect {
+                center,
+                half_w: half_w - radius,
+                half_h: half_h - radius,
+                rotation_deg,
+            }
+            .box_corners(),
+            radius,
+        ),
+        _ => unreachable!("rect_core_corners called on non-rect shape"),
+    }
+}
+
+fn stadium_vs_quad(
+    a: PointNm,
+    b: PointNm,
+    ra: i64,
+    corners: [PointNm; 4],
+    rb: i64,
+    required: i64,
+) -> bool {
+    let far = |from: PointNm| {
+        corners
+            .into_iter()
+            .max_by_key(|p| p.distance_sq(from))
+            .unwrap_or(from)
+    };
+    let p = far(corners[0]);
+    let q = far(p);
+    if corners.into_iter().all(|pt| orientation(p, q, pt) == 0) {
+        return stadium_vs_stadium(a, b, ra, p, q, rb, required);
+    }
+    if inside_convex(&corners, a) || (b != a && inside_convex(&corners, b)) {
+        return true;
+    }
+    for i in 0..4 {
+        let e0 = corners[i];
+        let e1 = corners[(i + 1) & 3];
+        if stadium_vs_stadium(a, b, ra, e0, e1, rb, required) {
+            return true;
+        }
+    }
+    false
 }
 
 fn radius(core: &Core) -> i64 {

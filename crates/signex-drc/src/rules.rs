@@ -12,6 +12,7 @@ use pcb_geom::{CopperItem, GeomError, MAX_ABS_NM, mm_to_nm};
 use signex_i18n_ids::Translatable;
 
 use crate::DrcSeverities;
+use crate::clearance_cache::ClearanceCache;
 use crate::user_rules::{self, CopperObject, LimitKind, ScopedRule, UserRule};
 
 /// The clearance used when the board's setup holds none (0 is "unset").
@@ -51,6 +52,8 @@ pub struct DrcRules {
     /// item's mask spans every layer, and a written rule is resolved only
     /// on the layers the board has.
     pub(crate) copper: u32,
+    /// Precompiled O(1) lookup table for written clearance rules.
+    clearance_cache: ClearanceCache,
 }
 
 impl DrcRules {
@@ -66,6 +69,7 @@ impl DrcRules {
             texts_not_applied: 0,
             user: Vec::new(),
             copper: u32::MAX,
+            clearance_cache: ClearanceCache::EMPTY,
         }
     }
 
@@ -96,6 +100,7 @@ impl DrcRules {
                 .map(|rule| ScopedRule::resolve(rule, board, classes)),
         );
         self.copper = crate::rule_notes::board_copper(board);
+        self.clearance_cache = ClearanceCache::build(&self.user, self.copper);
         // A caller that never resolves the layers still gets each rule's
         // own severity from the report.
         for scoped in &self.user[first..] {
@@ -180,6 +185,20 @@ impl DrcRules {
         if shared == 0 {
             return 0;
         }
+        if !self.clearance_cache.has_written_clearance {
+            return self.required(a.net, b.net);
+        }
+        let objects = [CopperObject::of(&a.item), CopperObject::of(&b.item)];
+        if let Some(nm) = self.clearance_cache.lookup(
+            a.net,
+            b.net,
+            shared,
+            objects,
+            || self.required(a.net, a.net),
+            || self.required(b.net, b.net),
+        ) {
+            return nm;
+        }
         self.required_between(a, b, shared).0
     }
 
@@ -189,10 +208,20 @@ impl DrcRules {
     /// layer of the board. What a tool that lays copper keeps, so the next
     /// run finds nothing it wrote. A rule for an object pair takes no part.
     pub fn net_pair_clearance(&self, a: u32, b: u32) -> i64 {
-        if !user_rules::sets(&self.user, LimitKind::MinClearance) {
+        if !self.clearance_cache.has_written_clearance {
             return self.required(a, b);
         }
         let layers = self.on_board(u32::MAX);
+        if let Some(nm) = self.clearance_cache.lookup(
+            a,
+            b,
+            layers,
+            [None, None],
+            || self.required(a, a),
+            || self.required(b, b),
+        ) {
+            return nm;
+        }
         let mut most = i64::MIN;
         for bit in (0..32).filter(|bit| layers & (1 << bit) != 0) {
             for (net, other) in [(a, b), (b, a)] {

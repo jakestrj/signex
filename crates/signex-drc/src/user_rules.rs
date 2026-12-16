@@ -214,6 +214,17 @@ impl ScopedRule {
         }
     }
 
+    /// Append every net explicitly named in this rule's net/class sets.
+    pub(crate) fn extend_mentioned_nets(&self, out: &mut Vec<u32>) {
+        if let Some(nets) = &self.nets {
+            out.extend(nets.iter().copied());
+        }
+        if let Some([a, b]) = &self.sides {
+            out.extend(a.iter().copied());
+            out.extend(b.iter().copied());
+        }
+    }
+
     pub(crate) fn covers_net(&self, net: u32) -> bool {
         self.nets.as_ref().is_none_or(|set| set.contains(&net))
     }

@@ -360,7 +360,7 @@ impl Shape {
 
     /// The corners of a rectangle or of a rounded rectangle's frame box,
     /// counter-clockwise; for other shapes, of the bounding box.
-    fn box_corners(&self) -> [PointNm; 4] {
+    pub(crate) fn box_corners(&self) -> [PointNm; 4] {
         match *self {
             Shape::Rect {
                 center,

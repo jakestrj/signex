@@ -10,6 +10,7 @@
 pub mod bodies;
 mod check;
 mod checklist;
+mod clearance_cache;
 mod courtyard;
 mod drawings;
 mod edge;
