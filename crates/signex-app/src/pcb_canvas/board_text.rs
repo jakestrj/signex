@@ -11,7 +11,7 @@ use iced::{Color, Point, Radians, Rectangle, Renderer, Size, Theme, Vector, alig
 use signex_gfx::primitive::text::{
     LINE_HEIGHT_EM, TextRaster, TextSizePolicy, text_px, text_raster,
 };
-use signex_renderer::pcb::{BoardPaint, DIMMED_ALPHA, FootprintTextInput, TextFace};
+use signex_renderer::pcb::{BoardPaint, FootprintTextInput, TextFace};
 use signex_types::pcb_dimension_style::BoardFont;
 use signex_types::pcb_layer::PcbLayer;
 use signex_types::schematic::HAlign;
@@ -77,7 +77,7 @@ impl canvas::Program<Message> for BoardTextLayer<'_> {
         let Some(snapshot) = canvas.renderer_snapshot.as_ref() else {
             return Vec::new();
         };
-        if snapshot.texts.is_empty() {
+        if snapshot.texts.is_empty() && canvas.copper_labels.is_empty() {
             return Vec::new();
         }
         let camera = canvas.camera_ref();
@@ -89,6 +89,13 @@ impl canvas::Program<Message> for BoardTextLayer<'_> {
         let view = Rectangle::with_size(bounds.size());
         let geometry = canvas.text_cache.draw(renderer, bounds.size(), |frame| {
             paint_texts(frame, &snapshot.texts, &snapshot.paint, &camera, view);
+            super::copper_labels::paint_copper_labels(
+                frame,
+                &canvas.copper_labels,
+                &snapshot.paint,
+                &camera,
+                view,
+            );
         });
         vec![geometry]
     }
@@ -231,7 +238,7 @@ fn text_colour(paint: &BoardPaint, layer: PcbLayer) -> Color {
     let colour = painted_layer_colour(paint, layer);
     if paint.is_board_dimmed() {
         Color {
-            a: colour.a * DIMMED_ALPHA,
+            a: colour.a * paint.dimmed_opacity(),
             ..colour
         }
     } else {

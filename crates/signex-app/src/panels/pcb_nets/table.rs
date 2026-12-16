@@ -23,6 +23,8 @@ const NODES_W: f32 = TS.body * 3.5;
 const LENGTH_W: f32 = TS.body * 4.5;
 /// Width of the colour-dot column ahead of the net name.
 const DOT_COL: f32 = 14.0;
+/// Width of the ratsnest visibility eye column.
+const EYE_COL: f32 = 22.0;
 /// Side padding inside a cell: the header and the rows share it, and the
 /// scroller brings the panel's side inset.
 const CELL_PAD_X: f32 = crate::kit::metrics::TABLE_HEADER_PAD_LEFT;
@@ -84,6 +86,7 @@ fn columns<'a>(i18n: &I18n) -> Vec<TableColumn<'a>> {
         head(ids::PANELS_PCB_NETS_COLUMN_CLASS, CLASS_W),
         head(ids::PANELS_PCB_NETS_COLUMN_NODES, NODES_W).align(Horizontal::Right),
         head(ids::PANELS_PCB_NETS_COLUMN_LENGTH, LENGTH_W).align(Horizontal::Right),
+        TableColumn::blank(Length::Fixed(EYE_COL)),
     ]
 }
 
@@ -181,6 +184,20 @@ fn net_row<'a>(ctx: &'a PanelContext, net: &'a PcbNetRow) -> TableRow<'a, PanelM
         ),
         cell(
             text(length).size(TS.body).font(mono).color(ink).boxed(),
+            Horizontal::Right,
+        ),
+        cell(
+            signex_widgets::button(
+                iced::widget::svg(crate::panels::pcb_layers::eye_handle(
+                    ctx.pcb_panel.hidden_ratsnest.contains(&net.number),
+                ))
+                .width(Length::Fixed(12.0))
+                .height(Length::Fixed(12.0)),
+            )
+            .padding([2.0, 2.0])
+            .on_press(msg(PcbPanelMsg::NetRatsnestToggled(net.number)))
+            .style(crate::styles::menu_item(&ctx.tokens))
+            .boxed(),
             Horizontal::Right,
         ),
     ])

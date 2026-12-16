@@ -26,7 +26,8 @@ use pcb_geom::ItemRef;
 use signex_drc::DrcRules;
 use signex_engine::pcb::board_tools::{
     PadShapeCount, StitchArea, ToolEdit, ToolRefusal, ToolReport, add_teardrops,
-    default_stitch_pitch_mm, remove_teardrops,
+    default_stitch_pitch_mm, remove_teardrops, unroute_all, unroute_component, unroute_connection,
+    unroute_net, unroute_room, unroute_selected,
 };
 use signex_i18n::{ids, t};
 use signex_types::format::parse_pcb_layer;
@@ -58,6 +59,12 @@ fn command_of(event: BoardToolsMsg) -> &'static str {
         BoardToolsMsg::ArrangeRequested => "arrange_in_box",
         BoardToolsMsg::PadShapesRemoveRequested => "remove_unused_pad_shapes",
         BoardToolsMsg::PadShapesRestoreRequested => "restore_pad_shapes",
+        BoardToolsMsg::UnrouteNetRequested => "unroute_net",
+        BoardToolsMsg::UnrouteConnectionRequested => "unroute_connection",
+        BoardToolsMsg::UnrouteComponentRequested => "unroute_component",
+        BoardToolsMsg::UnrouteRoomRequested => "unroute_room",
+        BoardToolsMsg::UnrouteSelectedRequested => "unroute_selected",
+        BoardToolsMsg::UnrouteAllRequested => "unroute_all",
     }
 }
 
@@ -67,6 +74,7 @@ struct Picked {
     tracks: BTreeSet<Uuid>,
     zones: BTreeSet<Uuid>,
     footprints: BTreeSet<Uuid>,
+    rooms: BTreeSet<Uuid>,
     /// The nets of everything selected, no net left out.
     nets: BTreeSet<u32>,
     /// Whether anything at all is selected.
@@ -112,11 +120,13 @@ impl Picked {
                 ItemRef::Arc(_) | ItemRef::FreePad(_) | ItemRef::FootprintGraphic { .. } => {
                     picked.nets.extend(pcb_geom::item_net(board, *item));
                 }
+                ItemRef::Room(room) => {
+                    picked.rooms.insert(room);
+                }
                 ItemRef::Text(_)
                 | ItemRef::Dimension(_)
                 | ItemRef::Graphic { .. }
-                | ItemRef::FootprintText { .. }
-                | ItemRef::Room(_) => {}
+                | ItemRef::FootprintText { .. } => {}
             }
         }
         picked.nets.remove(&0);
@@ -180,7 +190,13 @@ fn translated_targets(
         | BoardToolsMsg::TeardropsRemoveRequested
         | BoardToolsMsg::ArrangeRequested
         | BoardToolsMsg::PadShapesRemoveRequested
-        | BoardToolsMsg::PadShapesRestoreRequested => None,
+        | BoardToolsMsg::PadShapesRestoreRequested
+        | BoardToolsMsg::UnrouteNetRequested
+        | BoardToolsMsg::UnrouteConnectionRequested
+        | BoardToolsMsg::UnrouteComponentRequested
+        | BoardToolsMsg::UnrouteRoomRequested
+        | BoardToolsMsg::UnrouteSelectedRequested
+        | BoardToolsMsg::UnrouteAllRequested => None,
     }
 }
 
@@ -232,6 +248,27 @@ impl Signex {
             BoardToolsMsg::StitchRequested => stitch_selection(board, &picked, gap),
             BoardToolsMsg::TeardropsAddRequested => add_teardrops(board, nets, gap, Uuid::now_v7),
             BoardToolsMsg::TeardropsRemoveRequested => remove_teardrops(board, nets),
+            BoardToolsMsg::UnrouteNetRequested => {
+                let mut target_nets = picked.nets.clone();
+                if target_nets.is_empty()
+                    && let Some(hovered) = self
+                        .interaction_state
+                        .pcb_selection
+                        .hover()
+                        .and_then(|item| pcb_geom::item_net(board, item))
+                        .filter(|&n| n != 0)
+                {
+                    target_nets.insert(hovered);
+                }
+                unroute_net(board, &target_nets)
+            }
+            BoardToolsMsg::UnrouteConnectionRequested => unroute_connection(board, &items),
+            BoardToolsMsg::UnrouteComponentRequested => {
+                unroute_component(board, &picked.footprints)
+            }
+            BoardToolsMsg::UnrouteRoomRequested => unroute_room(board, &picked.rooms),
+            BoardToolsMsg::UnrouteSelectedRequested => unroute_selected(board, &items),
+            BoardToolsMsg::UnrouteAllRequested => unroute_all(board),
             // Translated above; Arrange arms its box; the pad shape tools
             // open their dialog.
             BoardToolsMsg::GlossRequested

@@ -64,12 +64,15 @@ impl NetInspectorState {
 /// One net of the board in view (#2403), from `pcb_geom::net_reports`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoardNetRow {
+    pub number: u32,
     pub name: String,
     pub routed_length_mm: f64,
     pub vias: usize,
     pub pads: usize,
     /// Connections still to route; 0 when the net is routed.
     pub unrouted: usize,
+    /// Whether ratsnest lines for this net are currently hidden.
+    pub ratsnest_hidden: bool,
 }
 
 /// What the panel lists with a board in view: its nets the filter keeps.

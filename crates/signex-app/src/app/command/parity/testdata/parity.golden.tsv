@@ -265,6 +265,10 @@ clear_all_net_colors	active_bar	ClearAllNetColors	core	active document,window	ha
 clear_all_net_colors	operand_handler	run_operands: named document	core	origin	handler
 clear_all_net_colors	in_window_rewrite	document_window	gui	window	routing
 clear_all_net_colors	headless_missing_operand	needs `document`	core	none	routing
+clear_board_net_highlight	bridge	Pcb(Net(ClearRequested))	gui	active document	gate
+clear_board_net_highlight	in_window_rewrite	document_window	gui	window	routing
+clear_board_net_highlight	refusal_needs	Pcb	gui	active document	routing
+clear_board_net_highlight	headless_refusal	headless_refusal	gui	none	routing
 clear_net_color	active_bar	ClearNetColor	gui	selection	handler
 clear_net_color	in_window_rewrite	document_window	gui	window	routing
 clear_net_color	headless_refusal	headless_refusal	gui	none	routing
@@ -367,10 +371,22 @@ cycle_board_snapping	headless_refusal	headless_refusal	gui	none	routing
 cycle_fast_grid	bridge	Ui(FastGridCycled)	gui	tool state	handler
 cycle_fast_grid	in_window_rewrite	document_window	gui	window	routing
 cycle_fast_grid	headless_refusal	headless_refusal	gui	none	routing
+cycle_route_gloss	bridge	Pcb(RouteGlossCycled)	gui	active document	gate
+cycle_route_gloss	in_window_rewrite	document_window	gui	window	routing
+cycle_route_gloss	refusal_needs	Pcb	gui	active document	routing
+cycle_route_gloss	headless_refusal	headless_refusal	gui	none	routing
 cycle_route_mode	bridge	Pcb(RouteModeStepped)	gui	active document	gate
 cycle_route_mode	in_window_rewrite	document_window	gui	window	routing
 cycle_route_mode	refusal_needs	Pcb	gui	active document	routing
 cycle_route_mode	headless_refusal	headless_refusal	gui	none	routing
+cycle_route_via_style	bridge	Pcb(RouteViaStyleCycled)	gui	active document	gate
+cycle_route_via_style	in_window_rewrite	document_window	gui	window	routing
+cycle_route_via_style	refusal_needs	Pcb	gui	active document	routing
+cycle_route_via_style	headless_refusal	headless_refusal	gui	none	routing
+cycle_route_width	bridge	Pcb(RouteWidthCycled)	gui	active document	gate
+cycle_route_width	in_window_rewrite	document_window	gui	window	routing
+cycle_route_width	refusal_needs	Pcb	gui	active document	routing
+cycle_route_width	headless_refusal	headless_refusal	gui	none	routing
 cycle_selection_mode	bridge	Selection(CycleMode)	gui	tool state	handler
 cycle_selection_mode	in_window_rewrite	document_window	gui	window	routing
 cycle_selection_mode	headless_refusal	headless_refusal	gui	none	routing
@@ -1080,7 +1096,7 @@ open_second_view	headless_refusal	headless_refusal	gui	none	routing
 open_second_view	agent_window_layout	run_agent_window_layout	gui	active document,window,origin	handler
 open_selection_filter	bridge	ActiveBar(ToggleMenu(Filter))	gui	active document	gate
 open_selection_filter	in_window_rewrite	document_window	gui	window	routing
-open_selection_filter	refusal_needs	Schematic	gui	active document	routing
+open_selection_filter	refusal_needs	Canvas	gui	active document	routing
 open_selection_filter	headless_refusal	headless_refusal	gui	none	routing
 panelize_board	bridge	Pcb(Panel(PanelizeRequested))	core	active document,window	handler
 panelize_board	operand_handler	run_operands: named document	core	origin	handler
@@ -1847,6 +1863,10 @@ select_board_net	bridge	Pcb(Net(SelectRequested(None)))	gui	active document,sele
 select_board_net	operand_handler	run_operands: active-tab gate unless a document is named	gui	active document,selection,cursor	handler
 select_board_net	in_window_rewrite	document_window	gui	window	routing
 select_board_net	refusal_needs	Pcb	gui	active document	routing
+select_connected_copper	bridge	Pcb(Net(SelectConnectedCopperRequested))	gui	active document	gate
+select_connected_copper	in_window_rewrite	document_window	gui	window	routing
+select_connected_copper	refusal_needs	Pcb	gui	active document	routing
+select_connected_copper	headless_refusal	headless_refusal	gui	none	routing
 select_connection	active_bar	SelectConnection	gui	selection	handler
 select_connection	in_window_rewrite	document_window	gui	window	routing
 select_connection	headless_refusal	headless_refusal	gui	none	routing
@@ -1860,6 +1880,10 @@ select_gerber_object	headless_without_operands	run_operands	gui	none	handler
 select_node_or_connection_item	bridge	Selection(ConnectionItemAtCursorRequested)	gui	cursor,render cache	handler
 select_node_or_connection_item	in_window_rewrite	document_window	gui	window	routing
 select_node_or_connection_item	headless_refusal	headless_refusal	gui	none	routing
+select_physical_connection	bridge	Pcb(Net(SelectPhysicalConnectionRequested))	gui	active document	gate
+select_physical_connection	in_window_rewrite	document_window	gui	window	routing
+select_physical_connection	refusal_needs	Pcb	gui	active document	routing
+select_physical_connection	headless_refusal	headless_refusal	gui	none	routing
 send_drawings_backward	translator	Edit(ArrangeDrawings(Backward))	gui	active document,window,selection	handler
 send_drawings_backward	operand_handler	run_operands: named document	core	origin	handler
 send_drawings_backward	in_window_rewrite	document_window	gui	window	routing
@@ -2306,6 +2330,30 @@ unlock_board_items	operand_handler	run_operands: named document	core	origin	hand
 unlock_board_items	in_window_rewrite	document_window	gui	window	routing
 unlock_board_items	refusal_needs	Pcb	core	active document,window	routing
 unlock_board_items	headless_missing_operand	needs `document`	core	none	routing
+unroute_all	bridge	Pcb(Tools(UnrouteAllRequested))	core	active document,window	handler
+unroute_all	in_window_rewrite	document_window	gui	window	routing
+unroute_all	refusal_needs	EditablePcb	core	active document,window	routing
+unroute_all	headless_refusal	headless_refusal	core	none	routing
+unroute_component	bridge	Pcb(Tools(UnrouteComponentRequested))	core	active document,window,selection	handler
+unroute_component	in_window_rewrite	document_window	gui	window	routing
+unroute_component	refusal_needs	EditablePcb	core	active document,window	routing
+unroute_component	headless_refusal	headless_refusal	core	none	routing
+unroute_connection	bridge	Pcb(Tools(UnrouteConnectionRequested))	core	active document,window,selection	handler
+unroute_connection	in_window_rewrite	document_window	gui	window	routing
+unroute_connection	refusal_needs	EditablePcb	core	active document,window	routing
+unroute_connection	headless_refusal	headless_refusal	core	none	routing
+unroute_net	bridge	Pcb(Tools(UnrouteNetRequested))	core	active document,window,selection	handler
+unroute_net	in_window_rewrite	document_window	gui	window	routing
+unroute_net	refusal_needs	EditablePcb	core	active document,window	routing
+unroute_net	headless_refusal	headless_refusal	core	none	routing
+unroute_room	bridge	Pcb(Tools(UnrouteRoomRequested))	core	active document,window,selection	handler
+unroute_room	in_window_rewrite	document_window	gui	window	routing
+unroute_room	refusal_needs	EditablePcb	core	active document,window	routing
+unroute_room	headless_refusal	headless_refusal	core	none	routing
+unroute_selected	bridge	Pcb(Tools(UnrouteSelectedRequested))	core	active document,window,selection	handler
+unroute_selected	in_window_rewrite	document_window	gui	window	routing
+unroute_selected	refusal_needs	EditablePcb	core	active document,window	routing
+unroute_selected	headless_refusal	headless_refusal	core	none	routing
 unselect_all	bridge	Selection(ClearAll)	gui	active document,selection	handler
 unselect_all	in_window_rewrite	document_window	gui	window	routing
 untile_documents	bridge	Window(UntileRequested)	gui	window	gate

@@ -23,7 +23,7 @@ use iced::Task;
 
 use crate::app::pcb_tools::BoardPlaceTool;
 use crate::app::{Message, Signex};
-use crate::pcb_canvas::{carried_board, snap_point};
+use crate::pcb_canvas::carried_board;
 
 /// With Snap off, how near the run's last point (screen px) a click counts
 /// as on it and ends the run.
@@ -161,6 +161,8 @@ pub struct BoardToolSession {
     /// Where the next click lands; `None` until the pointer is over the
     /// board.
     pub cursor: Option<Point>,
+    /// Active non-grid snap indicator (object reticle, guide diamond, or axis guide).
+    pub snap_indicator: Option<crate::pcb_canvas::SnapIndicator>,
     /// The layer, width and net of the track run being drawn.
     pub route: Option<draw::TrackStyle>,
     /// The route of a routing tool not yet on the board, and its rules.
@@ -253,6 +255,7 @@ impl Signex {
             points: Vec::new(),
             points_on_copper: false,
             cursor: None,
+            snap_indicator: None,
             route: None,
             router: None,
             pending_via: None,
@@ -428,6 +431,14 @@ impl Signex {
     /// takes its net (Caner, 2026-11-21). Its first click still finds its
     /// net from whatever is there.
     fn board_tool_point(&self, board: &PcbBoard, at: Point) -> Point {
+        self.board_tool_point_explained(board, at).0
+    }
+
+    fn board_tool_point_explained(
+        &self,
+        board: &PcbBoard,
+        at: Point,
+    ) -> (Point, Option<crate::pcb_canvas::SnapIndicator>) {
         let mut view = self.pcb_snap_view();
         if let Some(session) = self
             .own_board_tool()
@@ -449,7 +460,12 @@ impl Signex {
                 _ => {}
             }
         }
-        snap_point(board, at, view)
+        crate::pcb_canvas::snap_point_explained(board, at, view)
+    }
+
+    /// The active non-grid snap indicator for the armed board tool, if any.
+    pub(crate) fn board_snap_indicator(&self) -> Option<crate::pcb_canvas::SnapIndicator> {
+        self.own_board_tool()?.snap_indicator
     }
 
     /// The pointer moved over the board: what the next click adds follows,
@@ -462,11 +478,12 @@ impl Signex {
         else {
             return;
         };
-        let at = self.board_tool_point(board, at);
+        let (at, indicator) = self.board_tool_point_explained(board, at);
         if let Some(session) = self.own_board_tool_mut()
-            && session.cursor != Some(at)
+            && (session.cursor != Some(at) || session.snap_indicator != indicator)
         {
             session.cursor = Some(at);
+            session.snap_indicator = indicator;
             self.refresh_pcb_highlight();
         }
     }

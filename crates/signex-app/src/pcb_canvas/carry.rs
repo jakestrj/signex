@@ -372,6 +372,24 @@ pub fn item_carry_delta(
     snapped_delta(board, skip, anchor, target, on_grid, view)
 }
 
+/// What kind of snap target pulled the cursor, for on-canvas visual feedback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapKind {
+    /// Pad, via, or track/graphic vertex.
+    Object,
+    /// Board snap guide line or crossing.
+    Guide,
+    /// Axis alignment with another object on X and/or Y.
+    Axis { x: bool, y: bool },
+}
+
+/// Visual indicator for an active non-grid snap at `point` (board mm).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapIndicator {
+    pub point: Point,
+    pub kind: SnapKind,
+}
+
 /// `on_grid` refined by the object, guide and axis snaps at `to`, leaving
 /// the carried `skip` items out of them. The reach is the Snap Distance,
 /// whatever the grid (#2879). With the status bar's Snap off, nothing pulls.
@@ -383,8 +401,19 @@ fn snapped_delta(
     on_grid: Point,
     view: SnapView,
 ) -> Point {
+    snapped_delta_explained(board, skip, from, to, on_grid, view).0
+}
+
+fn snapped_delta_explained(
+    board: &PcbBoard,
+    skip: &BTreeSet<Uuid>,
+    from: Point,
+    to: Point,
+    on_grid: Point,
+    view: SnapView,
+) -> (Point, Option<SnapIndicator>) {
     if !view.snap_on {
-        return Point::new(to.x - from.x, to.y - from.y);
+        return (Point::new(to.x - from.x, to.y - from.y), None);
     }
     let snap = view.options;
     let radius_mm = snap.catch_radius_mm(view.px_per_mm);
@@ -411,10 +440,17 @@ fn snapped_delta(
     if let Some(query) = &query
         && let Some(target) = object_snap_point(board, to, query)
     {
-        return Point::new(target.x - from.x, target.y - from.y);
+        return (
+            Point::new(target.x - from.x, target.y - from.y),
+            Some(SnapIndicator {
+                point: target,
+                kind: SnapKind::Object,
+            }),
+        );
     }
     let mut delta = on_grid;
     let (mut free_x, mut free_y) = (true, true);
+    let mut guide_hit = false;
     if snap.to_guides
         && let Some(hit) = guide_snap(&board.options.guides, to, radius_mm)
     {
@@ -426,6 +462,7 @@ fn snapped_delta(
             } => {
                 delta.x = point.x - from.x;
                 free_x = false;
+                guide_hit = true;
             }
             GuideHit::Line {
                 kind: GuideKind::Horizontal,
@@ -433,22 +470,51 @@ fn snapped_delta(
             } => {
                 delta.y = point.y - from.y;
                 free_y = false;
+                guide_hit = true;
             }
-            GuideHit::Line { point, .. } | GuideHit::Crossing(point) => return onto(point),
+            GuideHit::Line { point, .. } | GuideHit::Crossing(point) => {
+                return (
+                    onto(point),
+                    Some(SnapIndicator {
+                        point,
+                        kind: SnapKind::Guide,
+                    }),
+                );
+            }
         }
     }
+    let (mut axis_x, mut axis_y) = (false, false);
     if snap.to_axes
         && let Some(query) = &query
     {
         let (x, y) = axis_snap(board, to, query, snap.axis_range_mm);
         if let Some(x) = x.filter(|_| free_x) {
             delta.x = x - from.x;
+            axis_x = true;
         }
         if let Some(y) = y.filter(|_| free_y) {
             delta.y = y - from.y;
+            axis_y = true;
         }
     }
-    delta
+    let landed = Point::new(from.x + delta.x, from.y + delta.y);
+    let indicator = if axis_x || axis_y {
+        Some(SnapIndicator {
+            point: landed,
+            kind: SnapKind::Axis {
+                x: axis_x,
+                y: axis_y,
+            },
+        })
+    } else if guide_hit {
+        Some(SnapIndicator {
+            point: landed,
+            kind: SnapKind::Guide,
+        })
+    } else {
+        None
+    };
+    (delta, indicator)
 }
 
 /// The carry's offset on the components grid, or as dragged with grid
@@ -481,6 +547,22 @@ fn grid_delta(
 /// not components: the Non-Components grid (#2374).
 pub fn snap_point(board: &PcbBoard, to: Point, view: SnapView) -> Point {
     snap_point_on(board, to, GridUse::NonComponents, view)
+}
+
+/// Like [`snap_point`], also returning what non-grid snap target pulled the
+/// point so the canvas can draw a snap reticle or axis alignment guide.
+pub fn snap_point_explained(
+    board: &PcbBoard,
+    to: Point,
+    view: SnapView,
+) -> (Point, Option<SnapIndicator>) {
+    let zero = Point::new(0.0, 0.0);
+    let on_grid = if view.options.to_grids {
+        grid_for(board, GridUse::NonComponents).snap_delta(zero, to)
+    } else {
+        to
+    };
+    snapped_delta_explained(board, &BTreeSet::new(), zero, to, on_grid, view)
 }
 
 /// Where a point at `to` lands by every Snap Option, on the grid for `what`:

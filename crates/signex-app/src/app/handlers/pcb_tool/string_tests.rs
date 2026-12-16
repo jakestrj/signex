@@ -21,6 +21,7 @@ fn arm_string(app: &mut Signex, path: &Path) {
         points: Vec::new(),
         points_on_copper: false,
         cursor: None,
+        snap_indicator: None,
         route: None,
         router: None,
         pending_via: None,

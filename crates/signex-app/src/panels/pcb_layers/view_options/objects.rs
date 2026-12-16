@@ -5,7 +5,7 @@ use iced::widget::container;
 use iced::widget::tooltip::Position;
 use iced::{Element, Length, Padding, Widget};
 use signex_i18n::{MessageId, ids, t};
-use signex_renderer::pcb::{BoardObject, DIMMED_ALPHA};
+use signex_renderer::pcb::BoardObject;
 use signex_widgets::{button, text};
 
 use super::super::metrics::{EYE, ICON};
@@ -179,35 +179,40 @@ fn object_row<'a>(
     .boxed()
 }
 
-/// Mask and Dim Settings: what the view draws today, on the object rows'
-/// columns, greyed until it can be changed.
+/// Mask and Dim Settings: live opacity sliders for dimmed objects (inactive
+/// layers / only-unrouted), highlighted net overlays, and masked (other-net)
+/// objects.
 pub(super) fn mask_dim_rows<'a>(
     panel: &PcbLayersPanel,
     ctx: &PanelContext,
 ) -> Vec<Element<'a, PanelMsg>> {
     let i18n = &panel.i18n;
     let ink = ti(ctx.tokens.text);
-    let dimmed = (DIMMED_ALPHA * 100.0).round() as u32;
-    [
-        (ids::PCB_VIEW_DIMMED, dimmed),
-        (ids::PCB_VIEW_HIGHLIGHTED, 100),
-        (ids::PCB_VIEW_MASKED, dimmed),
-    ]
-    .into_iter()
-    .map(|(id, value)| {
-        grid_row(
-            GridCells {
-                eye: blank(),
-                name: text(t!(i18n, id)).size(TS.body).color(ink).boxed(),
-                draft: blank(),
-                fade: fade_cell(
-                    not_yet(static_slider(ctx, value), panel, ctx),
-                    percent(panel, ctx, value),
-                ),
-            },
-            ChromeMetrics::DEFAULT.row,
-        )
-        .boxed()
-    })
-    .collect()
+    let dimmed = panel.paint.dimmed_percent();
+    let highlighted = panel.paint.highlighted_percent();
+    let masked = panel.masked_percent;
+    let rows: [(MessageId, u8, fn(u8) -> PcbViewMsg); 3] = [
+        (ids::PCB_VIEW_DIMMED, dimmed, PcbViewMsg::DimmedPercentSet),
+        (
+            ids::PCB_VIEW_HIGHLIGHTED,
+            highlighted,
+            PcbViewMsg::HighlightedPercentSet,
+        ),
+        (ids::PCB_VIEW_MASKED, masked, PcbViewMsg::MaskedPercentSet),
+    ];
+    rows.into_iter()
+        .map(|(id, value, make_msg)| {
+            let slider = live_slider(value, false, move |p| PanelMsg::PcbLayers(make_msg(p)));
+            grid_row(
+                GridCells {
+                    eye: blank(),
+                    name: text(t!(i18n, id)).size(TS.body).color(ink).boxed(),
+                    draft: blank(),
+                    fade: fade_cell(slider, percent(panel, ctx, u32::from(value))),
+                },
+                ChromeMetrics::DEFAULT.row,
+            )
+            .boxed()
+        })
+        .collect()
 }

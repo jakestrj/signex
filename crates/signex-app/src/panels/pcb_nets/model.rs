@@ -361,6 +361,8 @@ pub enum PcbPanelMsg {
     ChipPicked(PcbNetChip),
     /// A net row was clicked: it is selected, or no longer when it was.
     NetClicked(String),
+    /// A net row's ratsnest eye was toggled: hide or show its ratsnest lines.
+    NetRatsnestToggled(u32),
     /// A class row of Net Classes, a pair row or a pour row was clicked:
     /// the same toggle as a net row.
     ClassClicked(String),
@@ -389,6 +391,8 @@ pub struct PcbPanelUi {
     /// The Polygon Manager's view state, read by its tab and by this
     /// panel's Polygons mode.
     pub polygons: crate::panels::PolygonsUi,
+    /// Net numbers whose ratsnest lines are currently hidden on the active board.
+    pub hidden_ratsnest: HashSet<u32>,
 }
 
 /// `clicked`, unless it is what `current` holds already.
@@ -404,6 +408,11 @@ impl PcbPanelUi {
             PcbPanelMsg::FilterChanged(filter) => self.filter = filter,
             PcbPanelMsg::ChipPicked(chip) => self.chip = chip,
             PcbPanelMsg::NetClicked(net) => self.selected = toggled(self.selected.take(), net),
+            PcbPanelMsg::NetRatsnestToggled(net) => {
+                if !self.hidden_ratsnest.remove(&net) {
+                    self.hidden_ratsnest.insert(net);
+                }
+            }
             PcbPanelMsg::ClassClicked(class) => self.class = toggled(self.class.take(), class),
             PcbPanelMsg::PairClicked(pair) => self.pair = toggled(self.pair.take(), pair),
             PcbPanelMsg::PourClicked(pour) => {

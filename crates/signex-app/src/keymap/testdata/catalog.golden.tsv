@@ -238,6 +238,9 @@ place_board_route	place	Route on the active copper layer around other nets, keep
 cycle_route_mode	pcb	Cycle Interactive Routing's conflict resolution: ignore obstacles, walk around, push, stop at the first obstacle	-	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
 toggle_route_clearance	pcb	Show or hide the clearance boundaries while routing	-	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
 toggle_route_length_gauge	pcb	Show or hide the length gauge while routing	-	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
+cycle_route_width	pcb	Cycle interactive routing track width through rule and preferred sizes	-	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
+cycle_route_via_style	pcb	Cycle interactive routing via style through the board's via types	-	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
+cycle_route_gloss	pcb	Cycle interactive routing gloss effort: off, weak, strong	-	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
 route_options	pcb	Read or set the Interactive Routing options of a board	-	PCB	-	-	RequiresDocument(Pcb)	-	document:document,conflict_mode:text?,corner_mode:text?,width:text?,via_diameter:text?,via_hole:text?,remove_loops:text?,loop_vias:text?,net_antennas:text?,gloss_route:text?,gloss_pushed:text?	read
 cycle_arc_mode	pcb	Switch the Arc tool between by centre, by edge and any angle	-	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
 place_board_diff_pair	place	Route a differential pair side by side at its coupled width and gap, around other nets	Differential Pair Routing	PCB	-	-	RequiresDocument(Pcb)	mutates_doc,undoable	document:document,net:text,start:point/mm,end:point/mm,through:text?,layer:text?,corner:text?,remove_loops:text?,loop_vias:text?,net_antennas:text?,dry_run:bool?	edit
@@ -408,6 +411,12 @@ place_board_room	place	Draw a room by two corners: an area for the parts of one 
 create_rooms_from_sheets	design	Make a room for each sheet of the project and move its parts into it	Create Rooms from Sheets…	PCB	-	-	RequiresDocument(Pcb)	mutates_doc,undoable	document:document,margin:length/mm?,shape:text?,side:text?,move_parts:bool?,keep_parts_inside:bool?,replace:bool?,rooms:text?	edit
 arrange_in_room	design	Pack the parts of the selected room inside it again	Arrange in Room	PCB	-	-	RequiresDocument(Pcb)	mutates_doc,undoable	document:document,room:text	edit
 auto_place	design	Place the parts of each room inside it by connection length, heat, noise and connector edges	Auto Place in Rooms	PCB	-	-	RequiresDocument(Pcb)	mutates_doc,undoable	document:document,rooms:text?,weights:text?,thermal_gap:length/mm?,separation_gap:length/mm?,dry_run:bool?	edit
+unroute_net	pcb	Unroute all unlocked tracks and vias of the selected or hovered net	Unroute Net	PCB	-	-	RequiresDocument(Pcb)	gui_only,mutates_doc,undoable	-	edit
+unroute_connection	pcb	Unroute the connected copper branch of the selection	Unroute Connection	PCB	-	-	RequiresDocument(Pcb)	gui_only,mutates_doc,undoable	-	edit
+unroute_component	pcb	Unroute all connections attached to the selected components	Unroute Component	PCB	-	-	RequiresDocument(Pcb)	gui_only,mutates_doc,undoable	-	edit
+unroute_room	pcb	Unroute all tracks and vias inside the selected rooms	Unroute Room	PCB	-	-	RequiresDocument(Pcb)	gui_only,mutates_doc,undoable	-	edit
+unroute_selected	pcb	Unroute the selected tracks and vias	Unroute Selected	PCB	-	-	RequiresDocument(Pcb)	gui_only,mutates_doc,undoable	-	edit
+unroute_all	pcb	Unroute all unlocked tracks and vias on the board	Unroute All	PCB	-	-	RequiresDocument(Pcb)	gui_only,mutates_doc,undoable	-	edit
 next_layer	view	Make the next layer of the board active	Next Layer	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
 prev_layer	view	Make the previous layer of the board active	Previous Layer	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
 next_signal_layer	view	Make the next signal layer active	Next Signal Layer	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
@@ -466,6 +475,9 @@ set_net_class_rules	design	Set the color and board rules of a net class	-	PCB	-	
 assign_board_net_class	design	Put a board net in a net class	-	PCB	-	-	RequiresDocument(Pcb)	mutates_doc,undoable	document:document,net_name:text,class:text?	edit
 select_board_net	select	Select every track, via and pad of a board net	Select Net	PCB	-	-	RequiresDocument(Pcb)	-	net:text?	read
 highlight_board_net	select	Highlight a board net	Highlight Net	PCB	-	-	RequiresDocument(Pcb)	-	net:text?	read
+clear_board_net_highlight	select	Clear board net highlight	Clear Net Highlight	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
+select_connected_copper	select	Select connected routed copper on the board	Select Connected Copper	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
+select_physical_connection	select	Select physical connection (copper and endpoint pads) on the board	Select Physical Connection	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
 query_board_nets	search	Query board nets	-	PCB	-	-	Always	-	document:document,net:text?	read
 tool_select	select	Tool select	-	Schematic	-	-	Always	gui_only	-	read
 lasso_select	select	Lasso select	Lasso Select	Schematic	-	-	Always	gui_only	-	read

@@ -324,7 +324,8 @@ impl Signex {
                 .iter()
                 .any(|item| item.kind == signex_types::schematic::SelectedKind::Drawing),
             drawing: self.interaction_state.wire_drawing
-                || !self.interaction_state.polyline_points.is_empty(),
+                || !self.interaction_state.polyline_points.is_empty()
+                || self.has_board_drawing_in(window),
             can_undo,
             can_redo,
             project_dirty: self.active_project_is_dirty(),

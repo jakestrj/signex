@@ -25,7 +25,107 @@ impl Signex {
         match event {
             BoardNetMsg::SelectRequested(name) => self.select_board_net(name.as_deref()),
             BoardNetMsg::HighlightRequested(name) => self.highlight_board_net(name.as_deref()),
+            BoardNetMsg::ClearRequested => {
+                if self.clear_board_net_highlight() {
+                    self.refresh_pcb_highlight();
+                }
+            }
+            BoardNetMsg::SelectConnectedCopperRequested => {
+                self.select_connected_copper(false);
+            }
+            BoardNetMsg::SelectPhysicalConnectionRequested => {
+                self.select_connected_copper(true);
+            }
+            BoardNetMsg::ToggleRatsnestRequested => {
+                if let Some((net, _)) = self.board_net_target(None)
+                    && let Some(path) = self.active_tab_path()
+                {
+                    self.interaction_state.pcb_ratsnest.toggle_net(&path, net);
+                    self.sync_pcb_canvas_from_visible_board();
+                    self.refresh_panel_ctx();
+                }
+            }
         }
+    }
+
+    /// Select connected routed copper (`include_pads = false`) or physical
+    /// connection including endpoint pads (`include_pads = true`) starting from
+    /// the current selection (or hovered item when nothing is selected).
+    pub(crate) fn select_connected_copper(&mut self, include_pads: bool) {
+        let seeds: Vec<pcb_geom::ItemRef> = self
+            .with_pcb_selection(|sel, _| {
+                let mut items: Vec<_> = sel.selection().items().collect();
+                if items.is_empty()
+                    && let Some(hover) = sel.hover()
+                {
+                    items.push(hover);
+                }
+                items
+            })
+            .unwrap_or_default();
+        if seeds.is_empty() {
+            return;
+        }
+        let Some(found) = self.active_pcb().map(|board| {
+            if include_pads {
+                pcb_geom::physical_connection_items(board, &seeds)
+            } else {
+                pcb_geom::connected_copper_items(board, &seeds)
+            }
+        }) else {
+            return;
+        };
+        if !found.is_empty() {
+            self.select_pcb_items(&found);
+        }
+    }
+
+    /// Altium-style `Tab` progressive selection expansion on a PCB when no tool
+    /// is armed: selected segment -> contiguous same-layer trace chain ->
+    /// physical connection (pad-to-pad across vias) -> entire net.
+    pub(crate) fn expand_pcb_selection_tab(&mut self) -> bool {
+        if !self.has_active_pcb() || self.own_board_tool().is_some() {
+            return false;
+        }
+        let current: Vec<pcb_geom::ItemRef> = self
+            .with_pcb_selection(|sel, _| sel.selection().items().collect())
+            .unwrap_or_default();
+        if current.is_empty() {
+            return false;
+        }
+        let current_set: std::collections::BTreeSet<pcb_geom::ItemRef> =
+            current.iter().copied().collect();
+        let next = self.active_pcb().and_then(|board| {
+            // Stage 1 -> 2: single track/arc expands to its contiguous same-layer chain.
+            if current.len() == 1 {
+                let chain = pcb_geom::trace_chain_items(board, current[0]);
+                if chain.len() > current.len() {
+                    return Some(chain);
+                }
+            }
+            // Stage 2 -> 3: expand to physical connection (pad-to-pad across vias).
+            let phys = pcb_geom::physical_connection_items(board, &current);
+            if phys.len() > current_set.len() && current_set.iter().all(|item| phys.contains(item))
+            {
+                return Some(phys);
+            }
+            // Stage 3 -> 4: expand to all members of the net(s).
+            let mut net_all = std::collections::BTreeSet::new();
+            for &item in &current {
+                if let Some(net) = pcb_geom::item_net(board, item).filter(|&n| n != 0) {
+                    net_all.extend(pcb_geom::net_members(board, net));
+                }
+            }
+            if net_all.len() > current_set.len() {
+                return Some(net_all.into_iter().collect());
+            }
+            None
+        });
+        if let Some(items) = next {
+            self.select_pcb_items(&items);
+            return true;
+        }
+        false
     }
 
     /// The net an action is for, with its name; says why in the Messages
@@ -90,57 +190,203 @@ impl Signex {
         let Some((net, name)) = self.board_net_target(named) else {
             return;
         };
-        let query = &mut self.interaction_state.pcb_query;
-        let already = query
-            .net_highlight
-            .as_ref()
-            .is_some_and(|h| h.path == path && h.net == net);
-        let id = if already {
-            query.net_highlight = None;
-            ids::BOARD_NET_UNHIGHLIGHTED
-        } else {
-            query.net_highlight = Some(BoardNetHighlight {
-                path,
-                net,
-                name: name.clone(),
-            });
+        let highlight = BoardNetHighlight {
+            path,
+            net,
+            name: name.clone(),
+        };
+        let lit = self
+            .interaction_state
+            .pcb_query
+            .set_single_persistent(highlight);
+        let id = if lit {
             ids::BOARD_NET_HIGHLIGHTED
+        } else {
+            ids::BOARD_NET_UNHIGHLIGHTED
         };
         let line = t!(self.ui_state.i18n, id, "net" => name.as_str());
         crate::diagnostics::log_info(line.into_string());
-        // Every other net dims or comes back (#2514): the refresh draws the
-        // board scene again.
         self.refresh_pcb_highlight();
     }
 
-    /// Esc on a board: drop the net highlight of the board in view. Whether
-    /// there was one; the caller repaints the board.
+    /// `Shift` pressed/released over the PCB canvas: enter or leave momentary
+    /// live same-net hover highlight.
+    pub(crate) fn handle_shift_hover_changed(
+        &mut self,
+        held: bool,
+        at: Option<signex_types::pcb::Point>,
+        tolerance_mm: f64,
+    ) {
+        let changed = self.interaction_state.pcb_query.shift_hover_active != held;
+        self.interaction_state.pcb_query.shift_hover_active = held;
+        if !held {
+            let had_hover = self
+                .interaction_state
+                .pcb_query
+                .hover_net_highlight
+                .take()
+                .is_some();
+            if had_hover || changed {
+                self.refresh_pcb_highlight();
+            }
+            return;
+        }
+        if let Some(at) = at {
+            self.update_shift_hover_at(at, tolerance_mm);
+        } else if changed {
+            self.refresh_pcb_highlight();
+        }
+    }
+
+    /// While `Shift` is held over the PCB canvas, highlight the net under `at`
+    /// without altering persistent highlights or selection.
+    pub(crate) fn update_shift_hover_at(
+        &mut self,
+        at: signex_types::pcb::Point,
+        tolerance_mm: f64,
+    ) {
+        if !self.interaction_state.pcb_query.shift_hover_active {
+            return;
+        }
+        if self.interaction_state.pcb_canvas.is_marqueeing()
+            || self.interaction_state.pcb_canvas.is_carrying()
+        {
+            if self
+                .interaction_state
+                .pcb_query
+                .hover_net_highlight
+                .take()
+                .is_some()
+            {
+                self.refresh_pcb_highlight();
+            }
+            return;
+        }
+        let Some(path) = self.active_tab_path().filter(|_| self.has_active_pcb()) else {
+            return;
+        };
+        let next = self
+            .with_pcb_selection(|sel, board| {
+                let net = sel.net_at(board, at, tolerance_mm)?;
+                Some(BoardNetHighlight {
+                    path: path.clone(),
+                    net,
+                    name: net_name(board, net),
+                })
+            })
+            .flatten();
+        if self.interaction_state.pcb_query.hover_net_highlight != next {
+            self.interaction_state.pcb_query.hover_net_highlight = next;
+            self.refresh_pcb_highlight();
+        }
+    }
+
+    /// `Alt+Click` (single) or `Alt+Shift+Click` (`multi: true`) on a PCB:
+    /// persistently toggle the net under `at`; plain `Alt+Click` on empty space
+    /// clears persistent net highlights.
+    pub(crate) fn handle_net_highlight_click(
+        &mut self,
+        at: signex_types::pcb::Point,
+        tolerance_mm: f64,
+        multi: bool,
+    ) {
+        let Some(path) = self.active_tab_path().filter(|_| self.has_active_pcb()) else {
+            return;
+        };
+        let hit = self
+            .with_pcb_selection(|sel, board| {
+                let net = sel.net_at(board, at, tolerance_mm)?;
+                Some((net, net_name(board, net)))
+            })
+            .flatten();
+        let Some((net, name)) = hit else {
+            if !multi && self.clear_board_net_highlight() {
+                self.refresh_pcb_highlight();
+            }
+            return;
+        };
+        let highlight = BoardNetHighlight {
+            path,
+            net,
+            name: name.clone(),
+        };
+        let lit = if multi {
+            self.interaction_state
+                .pcb_query
+                .toggle_multi_persistent(highlight)
+        } else {
+            self.interaction_state
+                .pcb_query
+                .set_single_persistent(highlight)
+        };
+        let id = if lit {
+            ids::BOARD_NET_HIGHLIGHTED
+        } else {
+            ids::BOARD_NET_UNHIGHLIGHTED
+        };
+        let line = t!(self.ui_state.i18n, id, "net" => name.as_str());
+        crate::diagnostics::log_info(line.into_string());
+        self.refresh_pcb_highlight();
+    }
+
+    /// Esc or Clear Net Highlight on a board: drop all persistent net
+    /// highlights of the board in view. Whether any were cleared; the caller
+    /// repaints the board.
     pub(crate) fn clear_board_net_highlight(&mut self) -> bool {
-        let path = self.active_tab_path();
-        let query = &mut self.interaction_state.pcb_query;
-        let shown = query
-            .net_highlight
-            .take_if(|h| path.as_deref() == Some(h.path.as_path()));
-        let Some(cleared) = shown else {
+        let Some(path) = self.active_tab_path() else {
             return false;
         };
-        let line =
-            t!(self.ui_state.i18n, ids::BOARD_NET_UNHIGHLIGHTED, "net" => cleared.name.as_str());
-        crate::diagnostics::log_info(line.into_string());
+        let cleared = self.interaction_state.pcb_query.clear_persistent_for(&path);
+        if cleared.is_empty() {
+            return false;
+        }
+        for name in cleared {
+            let line = t!(self.ui_state.i18n, ids::BOARD_NET_UNHIGHLIGHTED, "net" => name.as_str());
+            crate::diagnostics::log_info(line.into_string());
+        }
         true
     }
 
-    /// The copper the canvas of the board in view draws bright.
-    pub(crate) fn board_net_shapes(&self) -> Vec<Shape> {
-        let Some(highlight) = self.interaction_state.pcb_query.net_highlight.as_ref() else {
-            return Vec::new();
+    /// The copper the canvas of the board in view draws bright, cached per
+    /// `(board_path, board_revision, active_nets)` so hovers and repaints are
+    /// zero-copy `Arc` clones instead of re-scanning the board.
+    pub(crate) fn board_net_shapes(&mut self) -> std::sync::Arc<[Shape]> {
+        let Some(path) = self.active_tab_path() else {
+            return std::sync::Arc::from([]);
         };
-        if self.active_tab_path().as_deref() != Some(highlight.path.as_path()) {
-            return Vec::new();
+        let query = &self.interaction_state.pcb_query;
+        let nets = if let Some(hover_net) = query.hover_net_for(&path) {
+            vec![hover_net]
+        } else {
+            query.persistent_nets_for(&path)
+        };
+        if nets.is_empty() {
+            return std::sync::Arc::from([]);
         }
-        self.document_state
-            .pcb_board(&highlight.path)
-            .map(|board| pcb_geom::net_copper(board, highlight.net))
-            .unwrap_or_default()
+        let revision = self
+            .document_state
+            .pcb_revisions
+            .get(&path)
+            .copied()
+            .unwrap_or(0);
+        if let Some(((cached_path, cached_rev, cached_nets), cached_shapes)) =
+            self.interaction_state.pcb_query.net_shapes_cache.0.as_ref()
+            && *cached_path == path
+            && *cached_rev == revision
+            && *cached_nets == nets
+        {
+            return std::sync::Arc::clone(cached_shapes);
+        }
+        let Some(board) = self.document_state.pcb_board(&path) else {
+            return std::sync::Arc::from([]);
+        };
+        let mut shapes = Vec::new();
+        for &net in &nets {
+            shapes.extend(pcb_geom::net_copper(board, net));
+        }
+        let shared: std::sync::Arc<[Shape]> = shapes.into();
+        self.interaction_state.pcb_query.net_shapes_cache.0 =
+            Some(((path, revision, nets), std::sync::Arc::clone(&shared)));
+        shared
     }
 }

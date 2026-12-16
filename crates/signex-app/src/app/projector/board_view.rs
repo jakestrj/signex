@@ -22,14 +22,39 @@ impl Signex {
         let ratsnest_key = self.active_pcb_ratsnest_key();
         let board_path = self.active_tab_path().unwrap_or_default();
         let mut ratsnest = std::mem::take(&mut self.interaction_state.pcb_ratsnest);
-        let ratsnest_drawn = self.pcb_layer_view(&board_path).ratsnest_drawn();
+        let view = self.pcb_layer_view(&board_path);
+        let ratsnest_drawn = view.ratsnest_drawn();
+        let filter_single_layer_ratsnest = view.single_layer() && !view.options().all_connections;
         let renderer_snapshot = self.active_pcb().map(|board| {
             ratsnest.refresh(ratsnest_key, board);
             let snapshot = self
                 .pcb_snapshot_for(&board_path, board)
                 .with_zone_fills(ratsnest.zone_fills());
             if ratsnest_drawn {
-                ratsnest.apply(&board_path, snapshot)
+                let mut snap = ratsnest.apply(&board_path, snapshot);
+                if filter_single_layer_ratsnest {
+                    let active_nets: std::collections::HashSet<u32> = snap
+                        .pads
+                        .iter()
+                        .filter(|p| !p.dimmed && p.net != 0)
+                        .map(|p| p.net)
+                        .chain(
+                            snap.traces
+                                .iter()
+                                .filter(|t| !t.dimmed && t.net != 0)
+                                .map(|t| t.net),
+                        )
+                        .chain(
+                            snap.vias
+                                .iter()
+                                .filter(|v| !v.dimmed && v.net != 0)
+                                .map(|v| v.net),
+                        )
+                        .collect();
+                    snap.ratsnest_lines
+                        .retain(|line| active_nets.contains(&line.net));
+                }
+                snap
             } else {
                 snapshot
             }
@@ -49,6 +74,10 @@ impl Signex {
         let marks = self
             .active_pcb()
             .map(|board| crate::pcb_canvas::BoardMarks::of(board).shown_in(&view))
+            .unwrap_or_default();
+        let copper_labels = self
+            .active_pcb()
+            .map(|board| crate::pcb_canvas::build_copper_labels(board, &view))
             .unwrap_or_default();
 
         // An undocked window showing the same tab draws the same board
@@ -86,6 +115,7 @@ impl Signex {
                 canvas.set_renderer_snapshot(window_snapshots.get(id).cloned().flatten());
                 canvas.set_board_grid(board_grid);
                 canvas.set_board_marks(marks.clone());
+                canvas.set_copper_labels(copper_labels.clone());
                 canvas.set_origin_marker_visible(origin_marker);
                 canvas.set_view_flipped(flipped);
                 canvas.clear_content_cache();
@@ -95,6 +125,7 @@ impl Signex {
         main.set_renderer_snapshot(renderer_snapshot);
         main.set_board_grid(board_grid);
         main.set_board_marks(marks);
+        main.set_copper_labels(copper_labels);
         main.set_origin_marker_visible(origin_marker);
         main.set_view_flipped(flipped);
         self.sync_board_sketch_origin();

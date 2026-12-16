@@ -16,25 +16,41 @@ use crate::app::pcb_tools::BoardPlaceTool;
 use super::pcb_tool::BoardToolSession;
 
 impl Signex {
-    /// The net highlighted on the board at `path`, in every window that
-    /// shows it; empty without one.
+    /// The nets persistently highlighted on the board at `path`, in every
+    /// window that shows it; empty without any.
     pub(crate) fn board_highlight_nets(&self, path: &Path) -> Vec<u32> {
-        let query = &self.interaction_state.pcb_query;
-        (query.net_highlight.as_ref())
-            .filter(|h| h.path == path)
-            .map(|h| h.net)
-            .into_iter()
-            .collect()
+        self.interaction_state.pcb_query.persistent_nets_for(path)
     }
 
     /// The nets the board at `path` keeps bright in `window` (`None`: the
     /// main window), ascending; empty when no copper dims there. A tool or
     /// carry of another window does not count.
+    ///
+    /// Precedence:
+    /// 1. Momentary `Shift+Hover` live net inspection on this board.
+    /// 2. An active routing session (`session.is_routing()`) in `window`.
+    /// 3. Persistent net highlights (`Alt+Click`, `Alt+Shift+Click`, panel/command).
+    /// 4. An active drag / Move / paste / placement carry in `window`.
+    /// 5. A passive armed placement tool (e.g. Via / Pad with a default net).
     pub(crate) fn board_focus_nets(
         &self,
         path: &Path,
         window: Option<iced::window::Id>,
     ) -> Vec<u32> {
+        if let Some(hover_net) = self.interaction_state.pcb_query.hover_net_for(path) {
+            return vec![hover_net];
+        }
+        let own_tool = self
+            .interaction_state
+            .pcb_tool
+            .as_ref()
+            .filter(|session| session.is_for(Some(path), window));
+        if let Some(session) = own_tool.filter(|session| session.is_routing()) {
+            let nets = self.tool_focus_nets(session);
+            if !nets.is_empty() {
+                return nets;
+            }
+        }
         let highlight = self.board_highlight_nets(path);
         if !highlight.is_empty() {
             return highlight;
@@ -56,8 +72,7 @@ impl Signex {
             let carried = carry.carried();
             return pcb_geom::nets_of(board, |id| carried.contains(&id));
         }
-        (self.interaction_state.pcb_tool.as_ref())
-            .filter(|session| session.is_for(Some(path), window))
+        own_tool
             .map(|session| self.tool_focus_nets(session))
             .unwrap_or_default()
     }
@@ -108,9 +123,12 @@ impl Signex {
         }
     }
 
-    /// Draw the board in view again when the nets it keeps bright, or the
-    /// dim amount, are not the ones its scene was drawn with. Whether it
-    /// was drawn again (that repaints the highlight too).
+    /// Bring the board in view (and any undocked windows showing it) in step
+    /// with the current net focus and dim amount. Mutates the existing snapshot
+    /// in place so hover/highlight transitions avoid rebuilding geometry,
+    /// pours, or ratsnest; falls back to a full sync only when a drag preview
+    /// is active or no snapshot exists yet. Returns `true` only when a full
+    /// sync ran (which already calls `refresh_pcb_highlight`).
     pub(crate) fn sync_board_net_focus(&mut self) -> bool {
         let Some(path) = self.active_tab_path().filter(|_| self.has_active_pcb()) else {
             return false;
@@ -119,11 +137,42 @@ impl Signex {
         let nets = self.board_focus_nets(&path, self.interaction_state.acting_window);
         let dim = self.ui_state.pcb_dim_others_percent;
         let wanted = signex_renderer::pcb::BoardPaint::default().with_net_focus(&nets, dim);
-        let drawn = self.interaction_state.pcb_canvas.active_renderer_snapshot();
-        if drawn.and_then(|s| s.paint.net_focus()) == wanted.net_focus() {
-            return false;
+        let needs_full_sync = {
+            let canvas = &self.interaction_state.pcb_canvas;
+            let current = canvas
+                .active_renderer_snapshot()
+                .and_then(|s| s.paint.net_focus());
+            current != wanted.net_focus()
+                && (canvas.active_renderer_snapshot().is_none() || canvas.previews_drag())
+        };
+        if needs_full_sync {
+            self.sync_pcb_canvas_from_visible_board();
+            return true;
         }
-        self.sync_pcb_canvas_from_visible_board();
-        true
+        self.interaction_state
+            .pcb_canvas
+            .set_net_focus_in_place(&nets, dim);
+
+        // Keep every undocked window showing the same board in sync too.
+        let undocked: Vec<(iced::window::Id, Vec<u32>)> = self
+            .interaction_state
+            .pcb_canvases
+            .keys()
+            .copied()
+            .filter(|id| {
+                matches!(
+                    self.ui_state.windows.get(id),
+                    Some(crate::app::state::WindowKind::UndockedTab { path: shown, .. })
+                        if shown == &path
+                )
+            })
+            .map(|id| (id, self.board_focus_nets(&path, Some(id))))
+            .collect();
+        for (id, win_nets) in undocked {
+            if let Some(canvas) = self.interaction_state.pcb_canvases.get_mut(&id) {
+                canvas.set_net_focus_in_place(&win_nets, dim);
+            }
+        }
+        false
     }
 }

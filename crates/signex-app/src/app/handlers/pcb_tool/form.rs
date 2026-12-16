@@ -172,12 +172,13 @@ pub struct PlacementPause {
     pub route_overrides: super::RouteOverrides,
 }
 
-/// Whether Properties shows a form for `tool` while it is armed: every tool
-/// that can be armed on a board but Differential Pair Routing and
-/// Multi-Route, whose width and gap come from the rules (#2389).
+/// Whether Properties shows a form (or routing page) for `tool` while it is
+/// armed, enabling Tab pause/resume.
 pub(crate) fn has_form(tool: BoardPlaceTool) -> bool {
-    matches!(tool, BoardPlaceTool::Via)
-        || is_one_track(tool)
+    matches!(
+        tool,
+        BoardPlaceTool::Via | BoardPlaceTool::DiffPairRouting | BoardPlaceTool::MultiRoute
+    ) || is_one_track(tool)
         || is_area(tool)
         || is_free(tool)
         || tool.graphic_kind().is_some()

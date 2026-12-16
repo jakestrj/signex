@@ -133,3 +133,162 @@ fn a_highlighted_net_wins_over_a_tool_in_hand() {
     app.end_board_tool();
     assert!(drawn_nets(&app).is_empty());
 }
+
+#[test]
+fn shift_hover_momentarily_highlights_net_under_pointer_and_restores_on_release() {
+    use crate::app::{Message, PcbViewMsg};
+    use crate::pcb_canvas::PcbCanvasMsg;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _path) = app_with_board(dir.path());
+    assert!(drawn_nets(&app).is_empty());
+
+    // Hovering over the net-3 track at (5, 20) while Shift is held highlights net 3
+    // in place without forcing a full snapshot rebuild.
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::ShiftHoverChanged {
+        held: true,
+        at: Some(Point::new(5.0, 20.0)),
+        tolerance_mm: 1.0,
+    }));
+    assert_eq!(drawn_nets(&app), [3]);
+
+    // Moving the pointer while Shift is held switches the live hover net to via's net 2.
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::PointerMoved {
+        at: Point::new(20.0, 30.0),
+        zoom_pct: 100.0,
+        tolerance_mm: 1.0,
+    }));
+    assert_eq!(drawn_nets(&app), [2]);
+
+    // Moving over empty space clears the momentary hover highlight.
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::PointerMoved {
+        at: Point::new(80.0, 80.0),
+        zoom_pct: 100.0,
+        tolerance_mm: 1.0,
+    }));
+    assert!(drawn_nets(&app).is_empty());
+
+    // Re-hovering over net 3 then releasing Shift clears it.
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::PointerMoved {
+        at: Point::new(5.0, 20.0),
+        zoom_pct: 100.0,
+        tolerance_mm: 1.0,
+    }));
+    assert_eq!(drawn_nets(&app), [3]);
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::ShiftHoverChanged {
+        held: false,
+        at: None,
+        tolerance_mm: 1.0,
+    }));
+    assert!(drawn_nets(&app).is_empty());
+
+    // Mask & Dim sliders update BoardPaint and ui_state live.
+    app.apply_pcb_view_event(None, PcbViewMsg::DimmedPercentSet(20));
+    app.apply_pcb_view_event(None, PcbViewMsg::HighlightedPercentSet(80));
+    app.apply_pcb_view_event(None, PcbViewMsg::MaskedPercentSet(30));
+    let snap = app
+        .interaction_state
+        .pcb_canvas
+        .active_renderer_snapshot()
+        .expect("snapshot");
+    assert_eq!(snap.paint.dimmed_percent(), 20);
+    assert_eq!(snap.paint.highlighted_percent(), 80);
+    assert_eq!(app.ui_state.pcb_dim_others_percent, 70);
+}
+
+#[test]
+fn alt_click_toggles_persistent_highlight_and_alt_shift_click_accumulates() {
+    use crate::app::{BoardNetMsg, Message};
+    use crate::pcb_canvas::PcbCanvasMsg;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _path) = app_with_board(dir.path());
+
+    // Alt+Click on net 3 track highlights net 3 persistently.
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::NetHighlightClicked {
+        at: Point::new(5.0, 20.0),
+        tolerance_mm: 1.0,
+        multi: false,
+    }));
+    assert_eq!(drawn_nets(&app), [3]);
+
+    // Alt+Shift+Click on net 2 via adds net 2 so both 2 and 3 are highlighted.
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::NetHighlightClicked {
+        at: Point::new(20.0, 30.0),
+        tolerance_mm: 1.0,
+        multi: true,
+    }));
+    assert_eq!(drawn_nets(&app), [2, 3]);
+
+    // Alt+Shift+Click on net 3 again removes just net 3, leaving net 2.
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::NetHighlightClicked {
+        at: Point::new(5.0, 20.0),
+        tolerance_mm: 1.0,
+        multi: true,
+    }));
+    assert_eq!(drawn_nets(&app), [2]);
+
+    // Shift+Hover temporarily overrides persistent highlight and restores net 2 on release.
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::ShiftHoverChanged {
+        held: true,
+        at: Some(Point::new(5.0, 20.0)),
+        tolerance_mm: 1.0,
+    }));
+    assert_eq!(drawn_nets(&app), [3]);
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::ShiftHoverChanged {
+        held: false,
+        at: None,
+        tolerance_mm: 1.0,
+    }));
+    assert_eq!(drawn_nets(&app), [2]);
+
+    // ClearRequested (Shift+C / ~) clears all persistent net highlights.
+    let _ = app.update(Message::Pcb(crate::app::PcbMsg::Net(
+        BoardNetMsg::ClearRequested,
+    )));
+    assert!(drawn_nets(&app).is_empty());
+
+    // Alt+Click on empty space clears a single persistent highlight too.
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::NetHighlightClicked {
+        at: Point::new(5.0, 20.0),
+        tolerance_mm: 1.0,
+        multi: false,
+    }));
+    assert_eq!(drawn_nets(&app), [3]);
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::NetHighlightClicked {
+        at: Point::new(80.0, 80.0),
+        tolerance_mm: 1.0,
+        multi: false,
+    }));
+    assert!(drawn_nets(&app).is_empty());
+}
+
+#[test]
+fn active_routing_focus_wins_over_stale_persistent_highlight() {
+    use crate::app::Message;
+    use crate::pcb_canvas::PcbCanvasMsg;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _path) = app_with_board(dir.path());
+
+    // Highlight net 3 persistently.
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::NetHighlightClicked {
+        at: Point::new(5.0, 20.0),
+        tolerance_mm: 1.0,
+        multi: false,
+    }));
+    assert_eq!(drawn_nets(&app), [3]);
+
+    // Start actively routing from U1's pad on net 1 at (8, 10): active route wins.
+    app.arm_board_tool(BoardPlaceTool::InteractiveRouting);
+    let _ = app.update(Message::PcbCanvas(PcbCanvasMsg::Clicked {
+        at: Point::new(8.0, 10.0),
+        mode: pcb_geom::ClickMode::Replace,
+        tolerance_mm: 1.0,
+    }));
+    assert_eq!(drawn_nets(&app), [1]);
+
+    // Ending routing returns focus to the persistent net-3 highlight.
+    app.end_board_tool();
+    assert_eq!(drawn_nets(&app), [3]);
+}

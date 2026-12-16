@@ -51,6 +51,20 @@ pub enum PcbCanvasMsg {
     /// or lower (`up: false`) signal layer; while routing, commit the leg to
     /// `at`, add a via, and continue routing on the new layer.
     LayerWheelScrolled { at: Point, up: bool },
+    /// Shift (alone, without Ctrl/Cmd/Alt) was pressed or released over the
+    /// canvas, or focus/cursor left while Shift-hover was active.
+    ShiftHoverChanged {
+        held: bool,
+        at: Option<Point>,
+        tolerance_mm: f64,
+    },
+    /// Alt+Click (or Alt+Shift+Click when `multi` is true) on the board:
+    /// persistently highlight/toggle the net under `at`, or clear on empty space.
+    NetHighlightClicked {
+        at: Point,
+        tolerance_mm: f64,
+        multi: bool,
+    },
 }
 
 /// The key that, held during a footprint drag, leaves the tracks in place.

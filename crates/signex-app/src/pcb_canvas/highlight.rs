@@ -27,16 +27,22 @@ pub struct Highlight {
     /// Where a paste would put its copy: something not on the board yet. An
     /// object already on the board moves itself and has no ghost.
     pub ghost: Vec<Shape>,
-    /// The copper of the highlighted board net (#2403).
-    pub net: Vec<Shape>,
+    /// The copper of the highlighted board net (#2403), shared with the query cache.
+    pub net: std::sync::Arc<[Shape]>,
     /// The Measure ruler, in board mm (#2403).
     pub measure: Option<(signex_types::pcb::Point, signex_types::pcb::Point)>,
     /// A route's leg aimed where it has no way, in the DRC error colour.
     pub blocked: Vec<Shape>,
+    /// Offending copper/keepout obstacles colliding with a blocked route leg.
+    pub obstacles: Vec<Shape>,
+    /// Pointer-tracking look-ahead preview leg (styled distinctly from committed draft).
+    pub lookahead: Vec<Shape>,
     /// The clearance boundary round the route being drawn (#3497).
     pub clearance: Vec<Shape>,
     /// The length gauge: where it sits on the board (mm) and its line.
     pub gauge: Option<(signex_types::pcb::Point, String)>,
+    /// Active non-grid snap target reticle or axis alignment guide.
+    pub snap: Option<super::SnapIndicator>,
 }
 
 /// Paints [`PcbCanvas`]'s highlight and marquee; takes no input.
@@ -67,35 +73,64 @@ impl canvas::Program<Message> for HighlightLayer<'_> {
         let camera = canvas.camera_ref();
         let accent = crate::render_config::to_iced(&canvas.canvas_colors.selection);
         let view = Rectangle::with_size(bounds.size());
+        let view_nm = world_view_nm(&camera, view);
         // Footprints on the move sit under their selection outline (#2358).
         let mut layers = canvas.drag_preview_geometry(renderer, view, &camera);
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         canvas.paint_drag_preview_texts(&mut frame, view, &camera);
         for shape in canvas.highlight.selected.iter() {
-            paint(&mut frame, shape, &camera, view, accent, 0.45, 1.5);
+            paint(&mut frame, shape, &camera, view, view_nm, accent, 0.45, 1.5);
         }
         if let Some(shape) = &canvas.highlight.hover {
-            paint(&mut frame, shape, &camera, view, accent, 0.2, 1.0);
+            paint(&mut frame, shape, &camera, view, view_nm, accent, 0.2, 1.0);
         }
         for shape in canvas.highlight.bodies.iter() {
-            paint(&mut frame, shape, &camera, view, accent, 0.08, 1.5);
+            paint(&mut frame, shape, &camera, view, view_nm, accent, 0.08, 1.5);
         }
         if let Some(shape) = &canvas.highlight.hover_body {
-            paint(&mut frame, shape, &camera, view, accent, 0.04, 1.0);
+            paint(&mut frame, shape, &camera, view, view_nm, accent, 0.04, 1.0);
         }
         canvas.paint_part_ghost(&mut frame);
         for shape in &canvas.highlight.ghost {
-            paint(&mut frame, shape, &camera, view, accent, 0.3, 1.0);
+            paint(&mut frame, shape, &camera, view, view_nm, accent, 0.3, 1.0);
         }
-        for shape in &canvas.highlight.net {
-            paint(&mut frame, shape, &camera, view, accent, 0.3, 1.0);
+        let hi_alpha = canvas
+            .renderer_snapshot
+            .as_ref()
+            .map_or(1.0, |s| s.paint.highlighted_opacity());
+        if hi_alpha > 0.0 {
+            let hi_accent = Color {
+                a: accent.a * hi_alpha,
+                ..accent
+            };
+            for shape in canvas.highlight.net.iter() {
+                paint(
+                    &mut frame,
+                    shape,
+                    &camera,
+                    view,
+                    view_nm,
+                    hi_accent,
+                    0.3 * hi_alpha,
+                    1.0,
+                );
+            }
         }
         let error = crate::render_config::to_iced(&canvas.canvas_colors.drc_error);
+        for shape in &canvas.highlight.obstacles {
+            paint(&mut frame, shape, &camera, view, view_nm, error, 0.25, 2.0);
+        }
         for shape in &canvas.highlight.blocked {
-            paint(&mut frame, shape, &camera, view, error, 0.6, 1.5);
+            paint(&mut frame, shape, &camera, view, view_nm, error, 0.6, 1.5);
+        }
+        for shape in &canvas.highlight.lookahead {
+            paint_lookahead(&mut frame, shape, &camera, view, view_nm, accent);
         }
         for shape in &canvas.highlight.clearance {
-            paint(&mut frame, shape, &camera, view, accent, 0.06, 1.0);
+            paint(&mut frame, shape, &camera, view, view_nm, accent, 0.06, 1.0);
+        }
+        if let Some(snap) = canvas.highlight.snap {
+            paint_snap(&mut frame, &camera, view, snap, accent);
         }
         if let Some((at, line)) = &canvas.highlight.gauge {
             paint_gauge(&mut frame, &camera, *at, line, accent);
@@ -149,17 +184,56 @@ fn screen_extent(camera: &BoardCamera, min: PointNm, max: PointNm) -> Rectangle 
     Rectangle::new(lo, iced::Size::new(hi.x - lo.x, hi.y - lo.y))
 }
 
+/// World-space bounding box of the viewport in nm, precomputed once per frame
+/// so offscreen shapes reject with 4 integer comparisons instead of projecting
+/// four corners per shape.
+fn world_view_nm(camera: &BoardCamera, view: Rectangle) -> Option<(PointNm, PointNm)> {
+    let pad = 8.0;
+    let corners = [
+        Point::new(view.x - pad, view.y - pad),
+        Point::new(view.x + view.width + pad, view.y - pad),
+        Point::new(view.x - pad, view.y + view.height + pad),
+        Point::new(view.x + view.width + pad, view.y + view.height + pad),
+    ]
+    .map(|p| camera.screen_to_world(p));
+    let (mut lo_x, mut hi_x) = (corners[0].x, corners[0].x);
+    let (mut lo_y, mut hi_y) = (corners[0].y, corners[0].y);
+    for c in &corners[1..] {
+        lo_x = lo_x.min(c.x);
+        hi_x = hi_x.max(c.x);
+        lo_y = lo_y.min(c.y);
+        hi_y = hi_y.max(c.y);
+    }
+    let min = PointNm::from_mm(
+        signex_types::pcb::Point::new(f64::from(lo_x), f64::from(lo_y)),
+        "view.min",
+    )
+    .ok()?;
+    let max = PointNm::from_mm(
+        signex_types::pcb::Point::new(f64::from(hi_x), f64::from(hi_y)),
+        "view.max",
+    )
+    .ok()?;
+    Some((min, max))
+}
+
 fn paint(
     frame: &mut canvas::Frame,
     shape: &Shape,
     camera: &BoardCamera,
     view: Rectangle,
+    view_nm: Option<(PointNm, PointNm)>,
     accent: Color,
     fill_alpha: f32,
     outline_px: f32,
 ) {
     let aabb = shape.aabb();
-    if !view.intersects(&screen_extent(camera, aabb.min, aabb.max)) {
+    if let Some((vmin, vmax)) = view_nm {
+        if aabb.max.x < vmin.x || aabb.min.x > vmax.x || aabb.max.y < vmin.y || aabb.min.y > vmax.y
+        {
+            return;
+        }
+    } else if !view.intersects(&screen_extent(camera, aabb.min, aabb.max)) {
         return;
     }
     let fill = Color {
@@ -186,7 +260,18 @@ fn paint(
             frame.stroke(&path, stroke);
         }
         Shape::Rect { .. } | Shape::RoundRect { .. } | Shape::Polygon { .. } => {
-            let points = shape.outline(CORNER_STEPS);
+            // Adapt corner tessellation to on-screen pixel extent so tiny pads
+            // do not generate 128 vertices each on every pan frame.
+            let span_mm = nm_to_mm((aabb.max.x - aabb.min.x).max(aabb.max.y - aabb.min.y)) as f32;
+            let span_px = span_mm * camera.scale();
+            let steps = if span_px < 12.0 {
+                4
+            } else if span_px < 36.0 {
+                8
+            } else {
+                CORNER_STEPS
+            };
+            let points = shape.outline(steps);
             let path = Path::new(|b| {
                 let mut ring = points.iter().map(|p| screen(camera, *p));
                 if let Some(first) = ring.next() {
@@ -282,4 +367,119 @@ fn paint_marquee(
         ..Stroke::default().with_width(1.0).with_color(accent)
     };
     frame.stroke(&path, stroke);
+}
+
+/// Distinct look-ahead preview leg styling: a crisp dashed centerline over the
+/// active pointer-tracking leg so committed draft legs stand apart visually.
+fn paint_lookahead(
+    frame: &mut canvas::Frame,
+    shape: &Shape,
+    camera: &BoardCamera,
+    view: Rectangle,
+    view_nm: Option<(PointNm, PointNm)>,
+    accent: Color,
+) {
+    let aabb = shape.aabb();
+    if let Some((vmin, vmax)) = view_nm {
+        if aabb.max.x < vmin.x || aabb.min.x > vmax.x || aabb.max.y < vmin.y || aabb.min.y > vmax.y
+        {
+            return;
+        }
+    } else if !view.intersects(&screen_extent(camera, aabb.min, aabb.max)) {
+        return;
+    }
+    let dash = [5.0_f32, 4.0];
+    let stroke = Stroke {
+        line_cap: LineCap::Round,
+        line_dash: LineDash {
+            segments: &dash,
+            offset: 0,
+        },
+        ..Stroke::default()
+            .with_width(1.5)
+            .with_color(Color { a: 0.9, ..accent })
+    };
+    if let Shape::Capsule { a, b, .. } = *shape {
+        frame.stroke(&Path::line(screen(camera, a), screen(camera, b)), stroke);
+    } else {
+        paint(frame, shape, camera, view, view_nm, accent, 0.14, 1.2);
+    }
+}
+
+/// Crisp snap reticle or X/Y axis alignment guide at the active snap point.
+fn paint_snap(
+    frame: &mut canvas::Frame,
+    camera: &BoardCamera,
+    view: Rectangle,
+    snap: super::SnapIndicator,
+    accent: Color,
+) {
+    let p = camera.world_to_screen(Point::new(snap.point.x as f32, snap.point.y as f32));
+    let stroke = Stroke::default()
+        .with_width(1.25)
+        .with_color(Color { a: 0.9, ..accent });
+    match snap.kind {
+        super::SnapKind::Object => {
+            frame.stroke(&Path::circle(p, 6.0), stroke);
+            let arm = 9.0;
+            frame.stroke(
+                &Path::line(Point::new(p.x - arm, p.y), Point::new(p.x + arm, p.y)),
+                stroke,
+            );
+            frame.stroke(
+                &Path::line(Point::new(p.x, p.y - arm), Point::new(p.x, p.y + arm)),
+                stroke,
+            );
+        }
+        super::SnapKind::Guide => {
+            let r = 6.0;
+            let diamond = Path::new(|b| {
+                b.move_to(Point::new(p.x, p.y - r));
+                b.line_to(Point::new(p.x + r, p.y));
+                b.line_to(Point::new(p.x, p.y + r));
+                b.line_to(Point::new(p.x - r, p.y));
+                b.close();
+            });
+            frame.stroke(&diamond, stroke);
+        }
+        super::SnapKind::Axis { x, y } => {
+            let dash = [4.0_f32, 4.0];
+            let guide = Stroke {
+                line_dash: LineDash {
+                    segments: &dash,
+                    offset: 0,
+                },
+                ..Stroke::default()
+                    .with_width(1.0)
+                    .with_color(Color { a: 0.55, ..accent })
+            };
+            if x {
+                frame.stroke(
+                    &Path::line(
+                        Point::new(p.x, view.y),
+                        Point::new(p.x, view.y + view.height),
+                    ),
+                    guide,
+                );
+            }
+            if y {
+                frame.stroke(
+                    &Path::line(
+                        Point::new(view.x, p.y),
+                        Point::new(view.x + view.width, p.y),
+                    ),
+                    guide,
+                );
+            }
+            let arm = 5.0;
+            frame.stroke(
+                &Path::line(Point::new(p.x - arm, p.y), Point::new(p.x + arm, p.y)),
+                stroke,
+            );
+            frame.stroke(
+                &Path::line(Point::new(p.x, p.y - arm), Point::new(p.x, p.y + arm)),
+                stroke,
+            );
+        }
+    }
 }

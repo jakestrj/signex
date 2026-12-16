@@ -39,6 +39,7 @@ mod panel_list;
 mod placement_paused;
 pub(super) mod read_only_badge;
 mod reuse_block;
+mod route_hud;
 #[cfg(test)]
 mod save_failed_file_tests;
 #[cfg(test)]

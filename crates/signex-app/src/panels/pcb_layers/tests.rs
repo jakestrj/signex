@@ -529,7 +529,9 @@ fn single_layer_mode_on_sends_the_toggle() {
     let sent = messages_on_click_at(panel(&ctx), WINDOW, None, on.bounds.center());
     assert_eq!(
         shown(&sent),
-        shown(&[PanelMsg::PcbLayers(PcbViewMsg::SingleLayerModeToggled)])
+        shown(&[PanelMsg::PcbLayers(PcbViewMsg::SingleLayerModeSet(
+            signex_renderer::pcb::SingleLayerMode::On
+        ))])
     );
 }
 
@@ -677,10 +679,11 @@ fn mask_and_dim_show_todays_percentages() {
         "{} %",
         (signex_renderer::pcb::DIMMED_ALPHA * 100.0).round() as u32
     );
+    let masked = format!("{} %", 100 - crate::fonts::PCB_DIM_OTHERS_DEFAULT_PERCENT);
     for (label, value) in [
         ("Dimmed Objects", dimmed.as_str()),
         ("Highlighted Objects", "100 %"),
-        ("Masked Objects", dimmed.as_str()),
+        ("Masked Objects", masked.as_str()),
     ] {
         let percent = percent_beside(&ctx, label);
         assert_eq!(plain(&percent.text), value, "{label}");
@@ -691,8 +694,8 @@ fn mask_and_dim_show_todays_percentages() {
             "{label} lines up with the object rows"
         );
         assert!(
-            messages_along(&ctx, label, 0.0, WINDOW.width).is_empty(),
-            "{label} is greyed"
+            !messages_along(&ctx, label, 0.0, WINDOW.width).is_empty(),
+            "{label} slider is live"
         );
     }
 }
@@ -731,9 +734,12 @@ fn additional_options_are_closed_with_a_count_and_list_greyed_checkboxes() {
         .insert("pcb_view_additional.open".to_string());
     for label in ADDITIONAL_OPTIONS {
         assert!(listed(&open, label), "{label} listed when open");
-        assert!(
-            messages_on_click(panel(&open), WINDOW, label).is_empty(),
-            "{label} is greyed"
+        let sent = messages_on_click(panel(&open), WINDOW, label);
+        let greyed = matches!(label, "Test Points" | "Status Info" | "Special Strings");
+        assert_eq!(
+            sent.is_empty(),
+            greyed,
+            "{label}: expected greyed={greyed}, got {sent:?}"
         );
     }
 }

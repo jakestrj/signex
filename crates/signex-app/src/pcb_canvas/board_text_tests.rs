@@ -40,7 +40,7 @@ fn a_dimmed_board_draws_its_texts_faint() {
     );
     let faint = text_colour(&dimmed, layer);
     let full = painted_layer_colour(&plain, layer);
-    assert!((faint.a - full.a * DIMMED_ALPHA).abs() < 1e-6);
+    assert!((faint.a - full.a * dimmed.dimmed_opacity()).abs() < 1e-6);
     assert_eq!((faint.r, faint.g, faint.b), (full.r, full.g, full.b));
 }
 

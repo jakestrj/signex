@@ -53,6 +53,8 @@ pub(crate) enum OverlayId {
 
     // Editor-surface chrome.
     PlacementPaused,
+    /// Live compact Routing HUD pill at the bottom-left of the PCB canvas.
+    RouteHud,
     /// The agent approval line above the status bar (#2274): not a modal,
     /// painted last so an open dialog (Preferences, say) does not hide it
     /// while the request waits. Only a blocking card does.
@@ -228,7 +230,7 @@ const PRE_BLOCKING: usize = 5;
 /// behaviour change to both the paint stack and the Esc precedence, and
 /// `paint_order_is_exhaustive_and_unique` keeps it honest about covering
 /// every [`OverlayId`] exactly once.
-pub(crate) const PAINT_ORDER: [OverlayId; 104] = [
+pub(crate) const PAINT_ORDER: [OverlayId; 105] = [
     OverlayId::ErrorNotice,
     OverlayId::NetlistIncompletePrompt,
     OverlayId::PrintPreview,
@@ -237,6 +239,7 @@ pub(crate) const PAINT_ORDER: [OverlayId; 104] = [
     // In the tab's page, so under every floating overlay.
     OverlayId::LengthGroupDeleteConfirm,
     OverlayId::PlacementPaused,
+    OverlayId::RouteHud,
     OverlayId::SchematicActiveBar,
     OverlayId::CanvasZoomPill,
     OverlayId::CanvasOrientation,
@@ -383,6 +386,7 @@ pub(crate) fn swallows_scroll(id: OverlayId) -> bool {
         // The builders guard the bar, pill, card, panel and dropdown themselves
         // (`overlays::scroll_guard`).
         OverlayId::PlacementPaused
+        | OverlayId::RouteHud
         | OverlayId::AgentApproval
         | OverlayId::ShellToasts
         | OverlayId::FirstRunTour
@@ -622,6 +626,7 @@ impl Signex {
             // Painted by the Length Matching tab in its page.
             OverlayId::LengthGroupDeleteConfirm => {}
             OverlayId::PlacementPaused => layers.extend(self.placement_paused_overlay(window_id)),
+            OverlayId::RouteHud => layers.extend(self.route_hud_overlay(window_id)),
             // Every window paints it (#3320).
             OverlayId::AgentApproval => layers.extend(self.agent_approval_overlay()),
             OverlayId::SchematicActiveBar => layers.extend(scoped_to_window(

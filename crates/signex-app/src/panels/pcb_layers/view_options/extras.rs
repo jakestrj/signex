@@ -1,14 +1,17 @@
 //! Additional Options: eleven checkboxes, closed by default, the header
-//! counting the ones that are on. The view honours none of them yet
-//! (#2480), so each is greyed with the "not yet" tooltip.
+//! counting the ones that are on. Eight are live in the board view; the
+//! remaining three are greyed with the "not yet" tooltip until implemented.
 
 use iced::widget::container;
 use iced::{Element, Length, Padding, Widget};
 use signex_i18n::{ids, t};
+use signex_renderer::pcb::BoardViewOption;
+use signex_widgets::{CheckboxLabel as _, checkbox};
 
 use super::super::rows::{SectionHead, not_yet, section_with};
-use super::super::{PcbLayersPanel, SP};
+use super::super::{PcbLayersPanel, SP, TS};
 use super::{LINE_H, greyed_checkbox};
+use crate::app::PcbViewMsg;
 use crate::panels::{PanelContext, PanelMsg};
 
 /// The token of each option, in its order.
@@ -32,8 +35,7 @@ pub(super) fn section<'a>(
     panel: &PcbLayersPanel,
     ctx: &'a PanelContext,
 ) -> Option<Element<'a, PanelMsg>> {
-    // No option is honoured yet, so none is on.
-    let on: u32 = 0;
+    let on: u32 = panel.view_options.count_on();
     let total = OPTIONS.len() as u32;
     let head = SectionHead {
         count: Some(t!(panel.i18n, ids::PCB_VIEW_OPTIONS_ON, "on" => on, "total" => total)),
@@ -54,14 +56,25 @@ pub(super) fn section<'a>(
     )
 }
 
-/// One option: a greyed checkbox with its label.
+/// One option: a live checkbox when backed by [`BoardViewOption`], else a
+/// greyed checkbox with its "not yet" tooltip.
 fn option_row<'a>(
     panel: &PcbLayersPanel,
     ctx: &PanelContext,
     token: &'static str,
 ) -> Element<'a, PanelMsg> {
     let label = t!(panel.i18n, ids::PCB_VIEW_OPTION, "option" => token);
-    container(not_yet(greyed_checkbox(Some(label)), panel, ctx))
+    let control: Element<'a, PanelMsg> = if let Some(opt) = BoardViewOption::from_token(token) {
+        checkbox(panel.view_options.get(opt))
+            .labelled(label)
+            .text_size(TS.body)
+            .size(13.0)
+            .on_toggle(move |_| PanelMsg::PcbLayers(PcbViewMsg::ViewOptionToggled(opt)))
+            .boxed()
+    } else {
+        not_yet(greyed_checkbox(Some(label)), panel, ctx)
+    };
+    container(control)
         .padding(Padding {
             top: 0.0,
             right: SP.m,

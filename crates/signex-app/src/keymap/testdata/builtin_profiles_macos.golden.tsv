@@ -103,6 +103,9 @@ signex_standard	bind	Pcb	"-"	command:prev_layer
 signex_standard	bind	Pcb	1	command:board_sketch
 signex_standard	bind	Pcb	2	command:view_board_2d
 signex_standard	bind	Pcb	3	command:view_board_3d
+signex_standard	bind	Pcb	⌥N	command:select_board_net
+signex_standard	bind	Pcb	⌥W	command:cycle_route_width
+signex_standard	bind	Pcb	⌃W	command:place_board_route
 signex_standard	bind	Pcb	E O S	command:set_board_origin
 signex_standard	bind	Pcb	F	command:change_footprint
 signex_standard	bind	Pcb	G	command:next_grid
@@ -110,6 +113,7 @@ signex_standard	bind	Pcb	H	command:cycle_board_3d_lighting
 signex_standard	bind	Pcb	L	command:flip_selection
 signex_standard	bind	Pcb	⇧⌘C	command:copy_board_3d_screenshot
 signex_standard	bind	Pcb	N	command:toggle_ratsnest
+signex_standard	bind	Pcb	P D	command:place_board_diff_pair
 signex_standard	bind	Pcb	P F	command:place_board_fill
 signex_standard	bind	Pcb	P G	command:place_board_polygon_pour
 signex_standard	bind	Pcb	P K	command:place_board_keepout
@@ -118,10 +122,14 @@ signex_standard	bind	Pcb	P T	command:place_board_track
 signex_standard	bind	Pcb	P V	command:place_board_via
 signex_standard	bind	Pcb	⇧*	command:next_signal_layer
 signex_standard	bind	Pcb	⇧+	command:next_layer
+signex_standard	bind	Pcb	⇧C	command:clear_board_net_highlight
 signex_standard	bind	Pcb	⇧E	command:cycle_board_snapping
+signex_standard	bind	Pcb	⇧G	command:cycle_route_gloss
+signex_standard	bind	Pcb	⇧H	command:highlight_board_net
 signex_standard	bind	Pcb	⇧K	command:toggle_route_clearance
 signex_standard	bind	Pcb	⇧L	command:toggle_route_length_gauge
 signex_standard	bind	Pcb	⇧S	command:toggle_single_layer_mode
+signex_standard	bind	Pcb	⇧V	command:cycle_route_via_style
 signex_standard	bind	Pcb	⇧W	command:cycle_route_mode
 signex_standard	bind	Pcb	T D	command:run_drc
 signex_standard	bind	Board3d	F	command:flip_board_3d
@@ -366,13 +374,16 @@ signex_standard	hint	-	P C	place_off_sheet_connector
 signex_standard	hint	-	-	place_signal_harness
 signex_standard	hint	-	-	place_harness_connector
 signex_standard	hint	-	-	place_harness_entry
-signex_standard	hint	-	-	place_board_route
+signex_standard	hint	-	⌃W	place_board_route
 signex_standard	hint	-	⇧W	cycle_route_mode
 signex_standard	hint	-	⇧K	toggle_route_clearance
 signex_standard	hint	-	⇧L	toggle_route_length_gauge
+signex_standard	hint	-	⌥W	cycle_route_width
+signex_standard	hint	-	⇧V	cycle_route_via_style
+signex_standard	hint	-	⇧G	cycle_route_gloss
 signex_standard	hint	-	-	route_options
 signex_standard	hint	-	-	cycle_arc_mode
-signex_standard	hint	-	-	place_board_diff_pair
+signex_standard	hint	-	P D	place_board_diff_pair
 signex_standard	hint	-	-	place_board_quick_route
 signex_standard	hint	-	-	place_board_multi_route
 signex_standard	hint	-	-	tune_net_length
@@ -540,6 +551,12 @@ signex_standard	hint	-	-	place_board_room
 signex_standard	hint	-	-	create_rooms_from_sheets
 signex_standard	hint	-	-	arrange_in_room
 signex_standard	hint	-	-	auto_place
+signex_standard	hint	-	-	unroute_net
+signex_standard	hint	-	-	unroute_connection
+signex_standard	hint	-	-	unroute_component
+signex_standard	hint	-	-	unroute_room
+signex_standard	hint	-	-	unroute_selected
+signex_standard	hint	-	-	unroute_all
 signex_standard	hint	-	⇧+	next_layer
 signex_standard	hint	-	"-"	prev_layer
 signex_standard	hint	-	⇧*	next_signal_layer
@@ -596,8 +613,11 @@ signex_standard	hint	-	-	rename_net_class
 signex_standard	hint	-	-	delete_net_class
 signex_standard	hint	-	-	set_net_class_rules
 signex_standard	hint	-	-	assign_board_net_class
-signex_standard	hint	-	-	select_board_net
-signex_standard	hint	-	-	highlight_board_net
+signex_standard	hint	-	⌥N	select_board_net
+signex_standard	hint	-	⇧H	highlight_board_net
+signex_standard	hint	-	⇧C	clear_board_net_highlight
+signex_standard	hint	-	-	select_connected_copper
+signex_standard	hint	-	-	select_physical_connection
 signex_standard	hint	-	-	query_board_nets
 signex_standard	hint	-	-	tool_select
 signex_standard	hint	-	-	lasso_select
@@ -894,6 +914,11 @@ classic	bind	Pcb	"-"	command:prev_layer
 classic	bind	Pcb	1	command:board_sketch
 classic	bind	Pcb	2	command:view_board_2d
 classic	bind	Pcb	3	command:view_board_3d
+classic	bind	Pcb	⌥D	command:place_board_diff_pair
+classic	bind	Pcb	⌥G	command:cycle_route_gloss
+classic	bind	Pcb	⌥N	command:select_board_net
+classic	bind	Pcb	⌥V	command:cycle_route_via_style
+classic	bind	Pcb	⌥W	command:cycle_route_width
 classic	bind	Pcb	C	command:toggle_ratsnest
 classic	bind	Pcb	⌃M	command:measure_distance
 classic	bind	Pcb	F	command:change_footprint
@@ -915,6 +940,10 @@ classic	bind	Pcb	⇧S	command:toggle_single_layer_mode
 classic	bind	Pcb	⇧T	command:place_board_track
 classic	bind	Pcb	⇧V	command:place_board_via
 classic	bind	Pcb	⇧W	command:cycle_route_mode
+classic	bind	Pcb	Tab	command:placement_properties
+classic	bind	Pcb	W	command:place_board_route
+classic	bind	Pcb	`	command:highlight_board_net
+classic	bind	Pcb	~	command:clear_board_net_highlight
 classic	bind	Board3d	F	command:flip_board_3d
 classic	bind	Footprint	1	command:footprint_mode_sketch
 classic	bind	Footprint	2	command:footprint_mode_pads
@@ -1154,13 +1183,16 @@ classic	hint	-	H	place_off_sheet_connector
 classic	hint	-	-	place_signal_harness
 classic	hint	-	-	place_harness_connector
 classic	hint	-	-	place_harness_entry
-classic	hint	-	-	place_board_route
+classic	hint	-	W	place_board_route
 classic	hint	-	⇧W	cycle_route_mode
 classic	hint	-	⇧K	toggle_route_clearance
 classic	hint	-	⇧L	toggle_route_length_gauge
+classic	hint	-	⌥W	cycle_route_width
+classic	hint	-	⌥V	cycle_route_via_style
+classic	hint	-	⌥G	cycle_route_gloss
 classic	hint	-	-	route_options
 classic	hint	-	-	cycle_arc_mode
-classic	hint	-	-	place_board_diff_pair
+classic	hint	-	⌥D	place_board_diff_pair
 classic	hint	-	-	place_board_quick_route
 classic	hint	-	-	place_board_multi_route
 classic	hint	-	-	tune_net_length
@@ -1224,7 +1256,7 @@ classic	hint	-	-	bind_timing_lane
 classic	hint	-	-	query_timing_diagrams
 classic	hint	-	Esc	cancel_current_tool
 classic	hint	-	-	placement_accept
-classic	hint	-	-	placement_properties
+classic	hint	-	Tab	placement_properties
 classic	hint	-	-	copy_attributes_or_add_vertex
 classic	hint	-	-	remove_last_vertex
 classic	hint	-	Backspace	undo_last_segment
@@ -1328,6 +1360,12 @@ classic	hint	-	-	place_board_room
 classic	hint	-	-	create_rooms_from_sheets
 classic	hint	-	-	arrange_in_room
 classic	hint	-	-	auto_place
+classic	hint	-	-	unroute_net
+classic	hint	-	-	unroute_connection
+classic	hint	-	-	unroute_component
+classic	hint	-	-	unroute_room
+classic	hint	-	-	unroute_selected
+classic	hint	-	-	unroute_all
 classic	hint	-	⇧+	next_layer
 classic	hint	-	"-"	prev_layer
 classic	hint	-	⇧*	next_signal_layer
@@ -1384,8 +1422,11 @@ classic	hint	-	-	rename_net_class
 classic	hint	-	-	delete_net_class
 classic	hint	-	-	set_net_class_rules
 classic	hint	-	-	assign_board_net_class
-classic	hint	-	-	select_board_net
-classic	hint	-	-	highlight_board_net
+classic	hint	-	⌥N	select_board_net
+classic	hint	-	`	highlight_board_net
+classic	hint	-	~	clear_board_net_highlight
+classic	hint	-	-	select_connected_copper
+classic	hint	-	-	select_physical_connection
 classic	hint	-	-	query_board_nets
 classic	hint	-	-	tool_select
 classic	hint	-	-	lasso_select

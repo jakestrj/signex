@@ -51,9 +51,21 @@ impl Signex {
                     BoardPlaceTool::InteractiveRouting
                         | BoardPlaceTool::Track
                         | BoardPlaceTool::QuickRoute
+                        | BoardPlaceTool::DiffPairRouting
+                        | BoardPlaceTool::MultiRoute
                 )
             })
-            .map(|session| (session.route.map(|r| r.layer), session.pending_via));
+            .map(|session| {
+                let bus_layer = session
+                    .router
+                    .as_ref()
+                    .and_then(|r| r.bus.as_ref())
+                    .map(|b| b.style.layer);
+                (
+                    bus_layer.or_else(|| session.route.map(|r| r.layer)),
+                    session.pending_via,
+                )
+            });
 
         let Some((route_layer, existing_pending)) = routing_session else {
             self.apply_pcb_view_event(
@@ -141,6 +153,7 @@ impl Signex {
             leg: None,
             refused: None,
             aimed: Vec::new(),
+            obstacles: Vec::new(),
             end_via: None,
         };
         let Some(session) = self.own_board_tool() else {
@@ -404,6 +417,7 @@ impl Signex {
         };
 
         style.layer = pending.target_layer;
+        self.push_route_undo();
         if let Some(session) = self.own_board_tool_mut() {
             session.points.push(reached);
             session.route = Some(style);
@@ -468,6 +482,7 @@ impl Signex {
             }
         }
 
+        self.push_route_undo();
         if let Some(session) = self.own_board_tool_mut() {
             if let Some(router) = session.router.as_mut() {
                 router.draft.add(RoutedLeg {
@@ -625,6 +640,7 @@ impl Signex {
         self.run_placement("Track", Ok(vec![BoardCommand::AddItems { items }]));
 
         style.layer = pending.target_layer;
+        self.push_route_undo();
         if let Some(session) = self.own_board_tool_mut() {
             session.points.push(at);
             session.route = Some(style);
@@ -696,6 +712,7 @@ impl Signex {
             let mut via = defaults.via(board, Uuid::now_v7(), anchor);
             via.net = net;
             let via = rule_via(via, &router.rules);
+            self.push_route_undo();
             if let Some(session) = self.own_board_tool_mut() {
                 if let Some(router) = session.router.as_mut() {
                     router.draft.add(RoutedLeg {
@@ -733,6 +750,7 @@ impl Signex {
         let via = rule_via(via, &router.rules);
         style.layer = pending.target_layer;
 
+        self.push_route_undo();
         if let Some(session) = self.own_board_tool_mut() {
             session.points.push(at);
             session.route = Some(style);
@@ -751,10 +769,211 @@ impl Signex {
         self.refresh_route_gloss();
     }
 
+    /// Diff Pair / Multi-Route preview while a floating via is armed: draws the
+    /// incoming member tracks on `pending.leg_layer` plus one transition via per
+    /// member spaced orthogonally at the cursor.
+    pub(super) fn bus_preview_pending_via(
+        &self,
+        session: &BoardToolSession,
+        pending: PendingVia,
+        preview: &mut PcbBoard,
+    ) {
+        let Some(router) = session.router.as_ref() else {
+            return;
+        };
+        let Some(bus) = router.bus.as_ref() else {
+            return;
+        };
+        let Some(board) = self.document_state.pcb_board(&session.path) else {
+            return;
+        };
+        preview.segments.extend(router.draft.tracks.iter().cloned());
+        preview.vias.extend(router.draft.vias.iter().cloned());
+        preview.vias.extend(bus.start_vias.iter().cloned());
+        let mut centre = session.points.clone();
+        let cursor = session
+            .cursor
+            .unwrap_or_else(|| centre.last().copied().unwrap_or(Point::new(0.0, 0.0)));
+        if centre.last() != Some(&cursor) {
+            centre.push(cursor);
+        }
+        let leg_style = signex_engine::pcb::route::BusStyle {
+            layer: pending.leg_layer,
+            ..bus.style
+        };
+        let mut member_tips: Vec<Point> = Vec::new();
+        if let Ok(tracks) = signex_engine::pcb::route::bus_tracks(
+            board,
+            &bus.members,
+            &centre,
+            &leg_style,
+            Uuid::nil,
+        ) {
+            for member in &bus.members {
+                if let Some(last) = tracks.iter().rev().find(|t| t.net == member.net) {
+                    member_tips.push(last.end);
+                }
+            }
+            preview.segments.extend(tracks);
+        }
+        if member_tips.len() != bus.members.len() {
+            member_tips = bus_via_positions(&bus.members, &centre, cursor, bus.style.pitch_mm);
+        }
+        let defaults = &self.interaction_state.pcb_tool_defaults;
+        for (member, tip) in bus.members.iter().zip(member_tips) {
+            let mut via = defaults.via(board, Uuid::nil(), tip);
+            via.net = member.net;
+            let via = self.page_via(board, via, (pending.leg_layer, pending.target_layer));
+            preview.vias.push(rule_via(via, &router.rules));
+        }
+    }
+
+    /// Diff Pair / Multi-Route left-click while a floating via is armed: places
+    /// the incoming member legs + transition vias and continues routing on
+    /// `pending.target_layer`.
+    pub(super) fn bus_place_pending_via(
+        &mut self,
+        tool: BoardPlaceTool,
+        at: Point,
+        pending: PendingVia,
+    ) {
+        if let Err(why) = self.recheck_route() {
+            if let Some(router) = self.own_router_mut() {
+                router.refused = true;
+            }
+            let line = t!(self.ui_state.i18n, ids::PCB_ROUTE_STALE, "why" => why);
+            crate::diagnostics::log_warning(line.into_string());
+            return;
+        }
+        let Some((board, session)) = self.active_pcb().zip(self.own_board_tool()) else {
+            return;
+        };
+        let Some(router) = session.router.as_ref() else {
+            return;
+        };
+        let Some(bus) = router.bus.as_ref() else {
+            return;
+        };
+        let Some(anchor) = session.points.last().copied() else {
+            return;
+        };
+        let mut centre = session.points.clone();
+        if !self.clicks_run_end(at, anchor) {
+            centre.push(at);
+        }
+        let leg_style = signex_engine::pcb::route::BusStyle {
+            layer: pending.leg_layer,
+            ..bus.style
+        };
+        let incoming = if centre.len() >= 2 {
+            match signex_engine::pcb::route::bus_tracks(
+                board,
+                &bus.members,
+                &centre,
+                &leg_style,
+                Uuid::now_v7,
+            ) {
+                Ok(tracks) => tracks,
+                Err(refusal) => {
+                    let i18n = &self.ui_state.i18n;
+                    let name = t!(i18n, tool.name()).into_string();
+                    let line = t!(i18n, ids::PCB_ROUTE_REFUSED, "tool" => name, "why" => refusal.to_string());
+                    crate::diagnostics::log_warning(line.into_string());
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let mut member_tips: Vec<Point> = Vec::with_capacity(bus.members.len());
+        for member in &bus.members {
+            if let Some(last) = incoming.iter().rev().find(|t| t.net == member.net) {
+                member_tips.push(last.end);
+            }
+        }
+        if member_tips.len() != bus.members.len() {
+            member_tips = bus_via_positions(&bus.members, &centre, at, bus.style.pitch_mm);
+        }
+        let defaults = &self.interaction_state.pcb_tool_defaults;
+        let mut vias = Vec::with_capacity(bus.members.len());
+        let mut next_members = Vec::with_capacity(bus.members.len());
+        for (member, tip) in bus.members.iter().zip(member_tips) {
+            let mut via = defaults.via(board, Uuid::now_v7(), tip);
+            via.net = member.net;
+            let via = self.page_via(board, via, (pending.leg_layer, pending.target_layer));
+            vias.push(rule_via(via, &router.rules));
+            next_members.push(signex_engine::pcb::route::BusMember {
+                net: member.net,
+                anchor: tip,
+            });
+        }
+        let next_start = signex_engine::pcb::route::bus_start(&next_members).unwrap_or(at);
+        self.push_route_undo();
+        if let Some(session) = self.own_board_tool_mut() {
+            session.points = vec![next_start];
+            session.pending_via = None;
+            session.cursor = Some(next_start);
+            if let Some(route) = session.route.as_mut() {
+                route.layer = pending.target_layer;
+            }
+            if let Some(router) = session.router.as_mut() {
+                if let Some(bus) = router.bus.as_mut() {
+                    let start_vias = std::mem::take(&mut bus.start_vias);
+                    for v in start_vias {
+                        router.draft.vias.push(v);
+                    }
+                    router.draft.tracks.extend(incoming);
+                    router.draft.vias.extend(vias);
+                    bus.members = next_members;
+                    bus.style.layer = pending.target_layer;
+                }
+                router.refused = false;
+            }
+        }
+        self.activate_copper_layer(pending.target_layer);
+        self.refresh_pcb_highlight();
+    }
+
     fn activate_copper_layer(&mut self, layer: CopperLayer) {
         self.apply_pcb_view_event(
             self.interaction_state.acting_window,
             PcbViewMsg::ActiveLayerPicked(PcbLayer::Copper(layer)),
         );
     }
+}
+
+/// Fallback orthogonal via row centred at `at` spaced by `pitch_mm` when
+/// `bus_tracks` has not laid a leg yet (e.g. clicking right at anchor).
+fn bus_via_positions(
+    members: &[signex_engine::pcb::route::BusMember],
+    centre: &[Point],
+    at: Point,
+    pitch_mm: f64,
+) -> Vec<Point> {
+    let n = members.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let (dx, dy) = if centre.len() >= 2 {
+        let prev = centre[centre.len() - 2];
+        let vx = at.x - prev.x;
+        let vy = at.y - prev.y;
+        let len = vx.hypot(vy);
+        if len > 1e-6 {
+            (vx / len, vy / len)
+        } else {
+            (1.0, 0.0)
+        }
+    } else {
+        (1.0, 0.0)
+    };
+    // Perpendicular unit vector.
+    let (nx, ny) = (-dy, dx);
+    let mid = (n as f64 - 1.0) * 0.5;
+    (0..n)
+        .map(|i| {
+            let offset = (i as f64 - mid) * pitch_mm;
+            Point::new(at.x + nx * offset, at.y + ny * offset)
+        })
+        .collect()
 }

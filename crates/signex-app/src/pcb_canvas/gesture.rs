@@ -183,6 +183,12 @@ impl Gesture {
                         mode: box_mode(self.modifiers),
                         view_rotation_deg: f64::from(deg),
                     }
+                } else if !clicks_only && self.modifiers.alt() && !ctrl_down(self.modifiers) {
+                    PcbCanvasMsg::NetHighlightClicked {
+                        at: pressed,
+                        tolerance_mm: hover_reach_mm(canvas.scale()),
+                        multi: self.modifiers.shift(),
+                    }
                 } else if self.modifiers.is_empty() && self.second_click(press) {
                     PcbCanvasMsg::DoubleClicked {
                         at: tool_click_at(clicks_only, pressed, canvas, press, pos, bounds),

@@ -11,6 +11,7 @@ mod content;
 mod content_pixel_tests;
 #[cfg(test)]
 mod content_tests;
+mod copper_labels;
 mod cull;
 mod drag_preview;
 #[cfg(test)]
@@ -42,13 +43,14 @@ mod viewport_resize;
 pub use board_text::BoardTextLayer;
 pub use camera::BoardCamera;
 pub use carry::{
-    CarryKind, PasteLoad, PcbCarry, board_after_move, board_without, board_without_text,
-    carried_board, carried_text_board, carry_delta, followed_arcs, followed_tracks,
-    item_carry_delta, snap_point, snap_point_on, via_carry_delta, with_arcs_replaced,
-    with_stretched_tracks,
+    CarryKind, PasteLoad, PcbCarry, SnapIndicator, SnapKind, board_after_move, board_without,
+    board_without_text, carried_board, carried_text_board, carry_delta, followed_arcs,
+    followed_tracks, item_carry_delta, snap_point, snap_point_explained, snap_point_on,
+    via_carry_delta, with_arcs_replaced, with_stretched_tracks,
 };
 pub use carry_items::{carried_item_ids, item_points};
 pub use content::BoardContentLayer;
+pub use copper_labels::{CopperLabel, build_copper_labels};
 pub use ext_marks::BoardMarksLayer;
 pub(crate) use grid::stroke_origin_marker;
 pub use highlight::{Highlight, HighlightLayer};
@@ -87,6 +89,8 @@ pub struct PcbCanvasState {
     /// Shift held; Shift+wheel pans sideways in "Mouse wheel: Scroll" mode,
     /// and Ctrl+Shift+wheel steps signal layers (with a via mid-route).
     shift_held: bool,
+    /// Shift alone is currently activating live same-net hover highlight.
+    shift_hover: bool,
     /// Alt held; keeps Ctrl+Alt+Shift+wheel from firing the layer switch.
     alt_held: bool,
     /// Accumulated pixel scroll delta while Ctrl+Shift is held, so high-res
@@ -216,6 +220,12 @@ pub struct PcbCanvas {
     origin_marker_visible: bool,
     /// Guides, extra grids and the sheet of the shown board (#2374).
     marks: BoardMarks,
+    /// Zoom-culled on-canvas copper labels (pad/via nets, pad numbers, via span,
+    /// repeated track net names).
+    copper_labels: Vec<CopperLabel>,
+    /// Cached `(net, board_revision, matched_length_mm)` for the live Routing HUD
+    /// so pan/zoom frames never rescan the board's copper and stackup.
+    hud_length_cache: std::cell::Cell<Option<(u32, u64, f64)>>,
     /// The rooms selected on the shown board and the one being drawn
     /// (#2457), drawn standing out.
     rooms_overlay: RoomsOverlay,
@@ -288,6 +298,8 @@ impl PcbCanvas {
             board_grid_mm: None,
             origin_marker_visible: true,
             marks: BoardMarks::default(),
+            copper_labels: Vec::new(),
+            hud_length_cache: std::cell::Cell::new(None),
             rooms_overlay: RoomsOverlay::default(),
             highlight: Highlight::default(),
             marquee: std::cell::Cell::new(None),
@@ -306,6 +318,33 @@ impl PcbCanvas {
 
     pub fn set_highlight(&mut self, highlight: Highlight) {
         self.highlight = highlight;
+    }
+
+    pub fn set_copper_labels(&mut self, labels: Vec<CopperLabel>) {
+        if self.copper_labels != labels {
+            self.copper_labels = labels;
+            self.text_key.set(None);
+            self.text_cache.clear();
+        }
+    }
+
+    /// Cached matched length (mm) of `net` on `board` at `revision`, computed
+    /// once per `(net, revision)` and reused across pan/zoom frames in the HUD.
+    pub fn cached_net_matched_length_mm(
+        &self,
+        board: &signex_types::pcb::PcbBoard,
+        net: u32,
+        revision: u64,
+    ) -> f64 {
+        if let Some((cached_net, cached_rev, len)) = self.hud_length_cache.get()
+            && cached_net == net
+            && cached_rev == revision
+        {
+            return len;
+        }
+        let len = pcb_geom::net_matched_length_mm(board, net).unwrap_or(0.0);
+        self.hud_length_cache.set(Some((net, revision, len)));
+        len
     }
 
     pub fn highlight(&self) -> &Highlight {
@@ -385,6 +424,25 @@ impl PcbCanvas {
     pub fn set_renderer_snapshot(&mut self, renderer_snapshot: Option<PcbSnapshot>) {
         self.drag_preview = None;
         self.replace_snapshot(renderer_snapshot);
+    }
+
+    /// Update net-focus dimming in place on the current snapshot without
+    /// rebuilding geometry, ratsnest, or pour fills. Returns `true` when the
+    /// focus changed and the scene cache was invalidated.
+    pub fn set_net_focus_in_place(&mut self, nets: &[u32], dim_percent: u8) -> bool {
+        let Some(snapshot) = self.renderer_snapshot.as_mut() else {
+            return false;
+        };
+        let next = snapshot.paint.clone().with_net_focus(nets, dim_percent);
+        if snapshot.paint.net_focus() == next.net_focus() {
+            return false;
+        }
+        snapshot.paint = next;
+        *self.content.get_mut() = None;
+        *self.scene_cache.get_mut() = None;
+        *self.scene_bounds.get_mut() = None;
+        *self.scene_generation.get_mut() = next_scene_generation();
+        true
     }
 
     fn replace_snapshot(&mut self, renderer_snapshot: Option<PcbSnapshot>) {
@@ -779,7 +837,57 @@ impl PcbCanvas {
         if self.selectable
             && let Some(action) = state.gesture.handle(self, event, bounds, cursor)
         {
+            if matches!(
+                event,
+                Event::Window(iced::window::Event::Unfocused)
+                    | Event::Mouse(mouse::Event::CursorLeft)
+            ) {
+                state.shift_hover = false;
+            }
             return Some(action);
+        }
+
+        if self.selectable {
+            match event {
+                Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_)) => {
+                    let active = state.shift_held
+                        && !state.zoom_modifier
+                        && !state.alt_held
+                        && !state.gesture.is_pressed()
+                        && !state.panning
+                        && state.middle_zoom.is_none();
+                    if active != state.shift_hover {
+                        state.shift_hover = active;
+                        let at = active
+                            .then(|| {
+                                cursor
+                                    .position_in(bounds)
+                                    .map(|p| self.screen_to_world(p, bounds))
+                            })
+                            .flatten();
+                        return Some(canvas::Action::publish(Message::PcbCanvas(
+                            PcbCanvasMsg::ShiftHoverChanged {
+                                held: active,
+                                at,
+                                tolerance_mm: gesture::hover_reach_mm(self.scale()),
+                            },
+                        )));
+                    }
+                }
+                Event::Window(iced::window::Event::Unfocused)
+                | Event::Mouse(mouse::Event::CursorLeft) => {
+                    if std::mem::take(&mut state.shift_hover) {
+                        return Some(canvas::Action::publish(Message::PcbCanvas(
+                            PcbCanvasMsg::ShiftHoverChanged {
+                                held: false,
+                                at: None,
+                                tolerance_mm: 0.0,
+                            },
+                        )));
+                    }
+                }
+                _ => {}
+            }
         }
 
         match event {
@@ -819,6 +927,20 @@ impl PcbCanvas {
                         bounds,
                     )
                 {
+                    if state.shift_held && state.shift_hover {
+                        state.shift_hover = false;
+                        self.bg_cache.clear();
+                        return Some(
+                            canvas::Action::publish(Message::PcbCanvas(
+                                PcbCanvasMsg::ShiftHoverChanged {
+                                    held: false,
+                                    at: None,
+                                    tolerance_mm: 0.0,
+                                },
+                            ))
+                            .and_capture(),
+                        );
+                    }
                     return Some(
                         canvas::Action::publish(Message::CanvasEvent(CanvasEvent::ViewMoved))
                             .and_capture(),
@@ -849,7 +971,20 @@ impl PcbCanvas {
                     state.last_pan_pos = Some(pos);
                     // A held-back release was lost: this press ends the hold.
                     if self.swallow_right_release {
+                        state.shift_hover = false;
                         return Some(right_release_swallowed());
+                    }
+                    if std::mem::take(&mut state.shift_hover) {
+                        return Some(
+                            canvas::Action::publish(Message::PcbCanvas(
+                                PcbCanvasMsg::ShiftHoverChanged {
+                                    held: false,
+                                    at: None,
+                                    tolerance_mm: 0.0,
+                                },
+                            ))
+                            .and_capture(),
+                        );
                     }
                     return Some(canvas::Action::capture());
                 }

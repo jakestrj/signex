@@ -9,7 +9,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use signex_renderer::pcb::{BoardObject, BuiltinLayerSet, LayerSetId, PcbLayerView, ShownLayerSet};
+use signex_renderer::pcb::{
+    BoardObject, BoardViewOption, BuiltinLayerSet, DEFAULT_DIMMED_PERCENT,
+    DEFAULT_HIGHLIGHTED_PERCENT, LayerSetId, PcbLayerView, ShownLayerSet, SingleLayerMode,
+};
 use signex_types::format::{parse_pcb_layer, pcb_layer_token};
 use signex_types::pcb_layer::PcbLayer;
 
@@ -103,8 +106,27 @@ pub fn view_to_json(view: &PcbLayerView) -> Value {
         "hidden_objects": hidden_objects,
         "transparency": transparency,
     });
+    if view.single_layer_mode() != SingleLayerMode::Off {
+        value["single_layer_mode"] = json!(view.single_layer_mode().token());
+    }
+    let enabled_options: Vec<&str> = BoardViewOption::ALL
+        .into_iter()
+        .filter(|&opt| view.options().get(opt))
+        .map(BoardViewOption::token)
+        .collect();
+    if !enabled_options.is_empty() {
+        value["view_options"] = json!(enabled_options);
+    }
     if let Some(set) = view.layer_set() {
         value["layer_set"] = set_to_json(set);
+    }
+    let dimmed = view.paint().dimmed_percent();
+    if dimmed != DEFAULT_DIMMED_PERCENT {
+        value["dimmed_percent"] = json!(dimmed);
+    }
+    let highlighted = view.paint().highlighted_percent();
+    if highlighted != DEFAULT_HIGHLIGHTED_PERCENT {
+        value["highlighted_percent"] = json!(highlighted);
     }
     value
 }
@@ -128,8 +150,18 @@ pub fn view_from_json(json: &Value) -> PcbLayerView {
     if !flag("orientation_tile", true) {
         view.toggle_orientation_tile();
     }
-    if flag("single_layer", false) {
-        view.toggle_single_layer();
+    if let Some(mode) = json["single_layer_mode"]
+        .as_str()
+        .and_then(SingleLayerMode::from_token)
+    {
+        view.set_single_layer_mode(mode);
+    } else if flag("single_layer", false) {
+        view.set_single_layer_mode(SingleLayerMode::On);
+    }
+    for token in json["view_options"].as_array().into_iter().flatten() {
+        if let Some(opt) = token.as_str().and_then(BoardViewOption::from_token) {
+            view.set_view_option(opt, true);
+        }
     }
     if flag("flipped", false) {
         view.toggle_flipped();
@@ -150,6 +182,12 @@ pub fn view_from_json(json: &Value) -> PcbLayerView {
         }
     }
     view.set_layer_set(set_from_json(&json["layer_set"]));
+    if let Some(percent) = json["dimmed_percent"].as_u64() {
+        view.set_dimmed_percent(u8::try_from(percent.min(100)).unwrap_or(100));
+    }
+    if let Some(percent) = json["highlighted_percent"].as_u64() {
+        view.set_highlighted_percent(u8::try_from(percent.min(100)).unwrap_or(100));
+    }
     view
 }
 

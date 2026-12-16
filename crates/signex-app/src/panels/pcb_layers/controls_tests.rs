@@ -60,8 +60,8 @@ const LAYERS_AND_COLORS: &[Expected] = &[
 const VIEW_OPTIONS: &[Expected] = &[
     row("Configuration", false, true),
     row("3D", true, false),
-    // Off and On work; Mono is greyed.
-    row("Single Layer", true, true),
+    // Off, On, and Mono all work.
+    row("Single Layer", true, false),
     row("Show Grid", true, false),
     // The eye works; Draft is greyed on every row.
     row("All Objects", true, true),
@@ -73,19 +73,19 @@ const VIEW_OPTIONS: &[Expected] = &[
     // Neither hidden nor faded yet: eye, Draft and slider are greyed.
     row("Coordinates", false, true),
     row("3D Body", false, true),
-    row("Dimmed Objects", false, true),
-    row("Highlighted Objects", false, true),
-    row("Masked Objects", false, true),
+    row("Dimmed Objects", true, false),
+    row("Highlighted Objects", true, false),
+    row("Masked Objects", true, false),
     row("Test Points", false, true),
     row("Status Info", false, true),
-    row("Pad Nets", false, true),
-    row("Pad Numbers", false, true),
-    row("Via Nets", false, true),
-    row("Via Span", false, true),
-    row("All Connections in Single Layer Mode", false, true),
-    row("Net Color Override", false, true),
-    row("Use Layer Colors for Connection Drawing", false, true),
-    row("Repeated Net Names on Tracks", false, true),
+    row("Pad Nets", true, false),
+    row("Pad Numbers", true, false),
+    row("Via Nets", true, false),
+    row("Via Span", true, false),
+    row("All Connections in Single Layer Mode", true, false),
+    row("Net Color Override", true, false),
+    row("Use Layer Colors for Connection Drawing", true, false),
+    row("Repeated Net Names on Tracks", true, false),
     row("Special Strings", false, true),
 ];
 

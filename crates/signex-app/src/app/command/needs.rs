@@ -491,11 +491,10 @@ pub(crate) fn needs(command: &AppCommandId) -> Option<Needs> {
         | "draw_arc"
         | "draw_full_circle"
         | "draw_rectangle"
-        | "draw_polygon"
-        // #2416: the selection filter acts on the
-        // sheet in view.
-        | "open_selection_filter"
-        | "open_components_panel"
+        | "draw_polygon" => Needs::Schematic,
+        // Selection filter works on both schematic and PCB canvases.
+        "open_selection_filter" => Needs::Canvas,
+        "open_components_panel"
         | "place_symbol"
         | "break_wire"
         // #2420: the directive tools and the Blanket edit.
@@ -631,7 +630,16 @@ pub(crate) fn needs(command: &AppCommandId) -> Option<Needs> {
         "cycle_route_mode"
         | "cycle_arc_mode"
         | "toggle_route_clearance"
-        | "toggle_route_length_gauge" => Needs::Pcb,
+        | "toggle_route_length_gauge"
+        | "cycle_route_width"
+        | "cycle_route_via_style"
+        | "cycle_route_gloss" => Needs::Pcb,
+        "unroute_net"
+        | "unroute_connection"
+        | "unroute_component"
+        | "unroute_room"
+        | "unroute_selected"
+        | "unroute_all" => Needs::EditablePcb,
         // #2424: a drawing's edits on the board `document` names.
         "add_board_graphic" | "set_board_graphic" => Needs::Pcb,
         // #2368: a footprint text on the board `document` names.
@@ -716,6 +724,9 @@ pub(crate) fn needs(command: &AppCommandId) -> Option<Needs> {
         | "toggle_origin_marker"
         | "select_board_net"
         | "highlight_board_net"
+        | "clear_board_net_highlight"
+        | "select_connected_copper"
+        | "select_physical_connection"
         | "view_board_2d"
         | "view_board_3d"
         // Mockup row 175: the 3D view's Flip (its F is live in the 3D view

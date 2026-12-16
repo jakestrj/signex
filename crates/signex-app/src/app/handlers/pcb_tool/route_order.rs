@@ -331,6 +331,7 @@ fn plan_single(
         joined_lines: Vec::new(),
         gloss: Default::default(),
         world_cache: None,
+        undo_stack: Vec::new(),
     };
     let mut joined = Vec::new();
     let mut anchor = start;

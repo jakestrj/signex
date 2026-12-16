@@ -189,6 +189,13 @@ fn shift_s_toggles_single_layer_mode() {
     assert_eq!(traces, 1, "only the Top track is drawn");
     assert!(app.document_view.panel_ctx.pcb_layers.single_layer);
     press(&mut app, main, "Shift+S");
+    assert_eq!(
+        app.pcb_layer_view(&path).single_layer_mode(),
+        signex_renderer::pcb::SingleLayerMode::Mono,
+        "second Shift+S enters Mono mode"
+    );
+    assert!(app.pcb_layer_view(&path).single_layer());
+    press(&mut app, main, "Shift+S");
     assert!(!app.pcb_layer_view(&path).single_layer());
 }
 

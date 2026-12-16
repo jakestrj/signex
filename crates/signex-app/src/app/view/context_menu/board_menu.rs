@@ -147,6 +147,11 @@ pub(in crate::app::view::context_menu) fn board_canvas_menu(
         if board.routes {
             v.push(gated_row("gloss_selected_routes", true));
             v.push(gated_row("add_teardrops", true));
+            v.push(gated_row("unroute_selected", true));
+            v.push(gated_row("unroute_connection", true));
+        }
+        if footprints {
+            v.push(gated_row("unroute_component", true));
         }
         // #3499: the dialog opens on the selected vias and footprint pads.
         if board.routes || footprints {
@@ -163,7 +168,18 @@ pub(in crate::app::view::context_menu) fn board_canvas_menu(
         // The net of the selection or of what is under the pointer (#2403).
         if board.net {
             v.push(row(None, "select_board_net"));
+            v.push(row(None, "select_connected_copper"));
+            v.push(row(None, "select_physical_connection"));
             v.push(row(None, "highlight_board_net"));
+            v.push(row(None, "unroute_net"));
+            v.push(dd_msg(
+                None,
+                "Hide/Show Net Connections",
+                "",
+                Message::Pcb(crate::app::PcbMsg::Net(
+                    crate::app::BoardNetMsg::ToggleRatsnestRequested,
+                )),
+            ));
         }
         v.push(row(Some(ic::icon_dd_cross_probe(tid)), "cross_probe"));
         // Shows the Properties panel, where one selected footprint's

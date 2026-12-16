@@ -48,6 +48,7 @@ impl Signex {
                 .collect(),
             grid_visible: self.ui_state.grid_visible,
             board_3d: self.board_3d_in_view().is_some(),
+            masked_percent: 100u8.saturating_sub(self.ui_state.pcb_dim_others_percent),
             board: path,
             ..crate::panels::PcbLayersPanel::with_used_layers(board, &view, i18n, used)
         }

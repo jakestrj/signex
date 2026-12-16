@@ -646,6 +646,18 @@ pub(super) fn resolve(command: &AppCommandId, args: &CommandArgs) -> Option<Mess
                 super::operand_handlers::board_net_operand(args),
             )))
         }
+        "clear_board_net_highlight" => {
+            Message::Pcb(PcbMsg::Net(crate::app::BoardNetMsg::ClearRequested))
+        }
+        "select_connected_copper" => Message::Pcb(PcbMsg::Net(
+            crate::app::BoardNetMsg::SelectConnectedCopperRequested,
+        )),
+        "select_physical_connection" => Message::Pcb(PcbMsg::Net(
+            crate::app::BoardNetMsg::SelectPhysicalConnectionRequested,
+        )),
+        "cycle_route_width" => Message::Pcb(PcbMsg::RouteWidthCycled),
+        "cycle_route_via_style" => Message::Pcb(PcbMsg::RouteViaStyleCycled),
+        "cycle_route_gloss" => Message::Pcb(PcbMsg::RouteGlossCycled),
         // #2408, #2409: the board Tools edits on the board in view.
         "stitch_vias" => board_tools(BoardToolsMsg::StitchRequested),
         "add_teardrops" => board_tools(BoardToolsMsg::TeardropsAddRequested),
@@ -657,6 +669,12 @@ pub(super) fn resolve(command: &AppCommandId, args: &CommandArgs) -> Option<Mess
         // #3499: each opens its dialog with a preview.
         "remove_unused_pad_shapes" => board_tools(BoardToolsMsg::PadShapesRemoveRequested),
         "restore_pad_shapes" => board_tools(BoardToolsMsg::PadShapesRestoreRequested),
+        "unroute_net" => board_tools(BoardToolsMsg::UnrouteNetRequested),
+        "unroute_connection" => board_tools(BoardToolsMsg::UnrouteConnectionRequested),
+        "unroute_component" => board_tools(BoardToolsMsg::UnrouteComponentRequested),
+        "unroute_room" => board_tools(BoardToolsMsg::UnrouteRoomRequested),
+        "unroute_selected" => board_tools(BoardToolsMsg::UnrouteSelectedRequested),
+        "unroute_all" => board_tools(BoardToolsMsg::UnrouteAllRequested),
         // #2410: the two pads selected on the board name the pins or gates.
         "swap_pins" => part_swap(signex_engine::pcb::pad_swap::SwapKind::Pins),
         "swap_gates" => part_swap(signex_engine::pcb::pad_swap::SwapKind::Gates),

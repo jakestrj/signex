@@ -24,8 +24,8 @@ use iced::widget::{Column, container, svg};
 use iced::{Background, Border, Color, Element, Length, Padding, Theme, Widget};
 use signex_i18n::{I18n, ids, t};
 use signex_renderer::pcb::{
-    BoardObject, BoardPaint, LayerSetId, PcbLayerView, board_copper_layers, board_layers,
-    plane_layers, used_layers,
+    BoardObject, BoardPaint, BoardViewOptions, LayerSetId, PcbLayerView, SingleLayerMode,
+    board_copper_layers, board_layers, plane_layers, used_layers,
 };
 use signex_types::pcb::PcbBoard;
 use signex_types::pcb_copper_order::CopperOrder;
@@ -97,6 +97,8 @@ pub struct PcbLayersPanel {
     /// The view hides some layer (`PcbLayerView::has_hidden`).
     pub any_hidden: bool,
     pub single_layer: bool,
+    pub single_layer_mode: SingleLayerMode,
+    pub view_options: BoardViewOptions,
     /// The board is seen from below.
     pub flipped: bool,
     pub ratsnest_visible: bool,
@@ -108,6 +110,8 @@ pub struct PcbLayersPanel {
     pub used: Option<Arc<HashSet<PcbLayer>>>,
     /// The board's layer colours and the view's transparencies.
     pub paint: BoardPaint,
+    /// Opacity percent for masked (non-focused) nets: `100 - pcb_dim_others_percent`.
+    pub masked_percent: u8,
     /// The kinds of object the view hides.
     pub hidden_objects: Vec<BoardObject>,
     /// The layer set the view shows, if any.
@@ -144,12 +148,15 @@ impl Default for PcbLayersPanel {
             multi_layer_hidden: false,
             any_hidden: false,
             single_layer: false,
+            single_layer_mode: SingleLayerMode::Off,
+            view_options: BoardViewOptions::default(),
             flipped: false,
             ratsnest_visible: true,
             origin_marker_visible: true,
             orientation_tile_visible: true,
             used: None,
             paint: BoardPaint::default(),
+            masked_percent: 100 - crate::fonts::PCB_DIM_OTHERS_DEFAULT_PERCENT,
             hidden_objects: Vec::new(),
             layer_set: None,
             saved_sets: Vec::new(),
@@ -202,6 +209,8 @@ impl PcbLayersPanel {
             multi_layer_hidden: !view.multi_layer_visible(),
             any_hidden: view.has_hidden(),
             single_layer: view.single_layer(),
+            single_layer_mode: view.single_layer_mode(),
+            view_options: view.options(),
             flipped: view.flipped(),
             ratsnest_visible: view.ratsnest_visible(),
             origin_marker_visible: view.origin_marker_visible(),

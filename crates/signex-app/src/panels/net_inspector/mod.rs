@@ -65,6 +65,8 @@ pub enum NetInspectorMsg {
     BoardNetSelected(String),
     /// A board net row's Highlight: draw the net bright, or no longer.
     BoardNetHighlighted(String),
+    /// A board net row's ratsnest eye: show or hide this net's ratsnest lines.
+    BoardNetRatsnestToggled(u32),
     /// The pointer entered a schematic net row (mockup row 58).
     NetRowEntered(String),
     /// The pointer left a schematic net row.

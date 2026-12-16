@@ -117,7 +117,7 @@ View/Unions	item	Unions	-	-	OpenUnionsPanel	11111111	always
 View/Modules	item	Modules	-	-	OpenModulesPanel	11111111	always
 View/Net Inspector	item	Net Inspector	-	-	OpenNetInspector	11111111	cmd:open_net_inspector
 View/Compiled Design	item	Compiled Design	-	-	OpenCompiledDesign	11111111	cmd:open_compiled_design
-View/Selection Filter	item	Selection Filter	-	-	OpenSelectionFilter	01000000	cmd:open_selection_filter
+View/Selection Filter	item	Selection Filter	-	-	OpenSelectionFilter	01100000	cmd:open_selection_filter
 View/---	separator	-	-	-	-	-	-
 View/Window	submenu	Window	-	-	-	-	-
 View/Window/Tile Horizontally	item	Tile Horizontally	-	-	TileHorizontally	00000100	cmd:tile_windows_horizontally

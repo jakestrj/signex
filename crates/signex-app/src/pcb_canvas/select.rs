@@ -190,6 +190,18 @@ impl PcbSelectionState {
         self.pick_at(board, at, tolerance_mm).map(|(item, _)| item)
     }
 
+    /// The net of the topmost visible copper item (pad, track, via, arc, or
+    /// zone) under `at`, ignoring non-copper items like texts or bodies.
+    pub fn net_at(&mut self, board: &PcbBoard, at: Point, tolerance_mm: f64) -> Option<u32> {
+        let p = PointNm::from_mm(at, "pointer").ok()?;
+        let tol = pcb_geom::mm_to_nm(tolerance_mm, "tolerance").ok()?;
+        self.ensure_index(board);
+        let index = self.index.as_ref()?;
+        pcb_geom::pick_stack(index, p, tol, &self.layers, |_| true)
+            .into_iter()
+            .find_map(|hit| pcb_geom::item_net(board, hit.item))
+    }
+
     /// [`Self::click`] for a tool that acts on parts (Move): a designator
     /// or comment is passed over for what lies under it (#2368).
     pub fn click_part(

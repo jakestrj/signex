@@ -79,6 +79,7 @@ check_drc	-	f2929686b07ef725
 check_erc	-	f2929686b07ef725
 check_requirements	-	f2929686b07ef725
 clear_all_net_colors	-	4e7c417219dca1bf
+clear_board_net_highlight	Pcb	119d310e454dd5e4
 clear_net_color	-	f2929686b07ef725
 clear_net_highlighting	-	f2929686b07ef725
 close_active_document	Document	fcd050005940b9eb
@@ -106,7 +107,10 @@ cycle_arc_mode	Pcb	119d310e454dd5e4
 cycle_board_3d_lighting	Board3dView	67f23fb7bfc76e84
 cycle_board_snapping	Pcb	119d310e454dd5e4
 cycle_fast_grid	-	f2929686b07ef725
+cycle_route_gloss	Pcb	119d310e454dd5e4
 cycle_route_mode	Pcb	119d310e454dd5e4
+cycle_route_via_style	Pcb	119d310e454dd5e4
+cycle_route_width	Pcb	119d310e454dd5e4
 cycle_selection_mode	-	f2929686b07ef725
 cycle_snap_grid_backward	-	f2929686b07ef725
 cycle_snap_grid_forward	FootprintEditor	fd98714f59108850
@@ -303,7 +307,7 @@ open_rich_note_link	-	f2929686b07ef725
 open_rules	OpenProject	ee0317ecaf5bfb5b
 open_schematic_preferences	-	f2929686b07ef725
 open_second_view	Document	fcd050005940b9eb
-open_selection_filter	Schematic	f8bd7a5cb84e915b
+open_selection_filter	Canvas	7db52528128cca61
 panelize_board	Pcb	0cb63c9a2aad9cbf
 paste	PasteTarget	bc85d3b3ebefe068
 paste_array	Schematic	8e09f593453af6e9
@@ -511,10 +515,12 @@ save_workspace_layout	-	f2929686b07ef725
 search_parts	-	f2929686b07ef725
 select_all	SelectAllTarget	ae6d834f43e3d9d4
 select_board_net	Pcb	119d310e454dd5e4
+select_connected_copper	Pcb	119d310e454dd5e4
 select_connection	-	f2929686b07ef725
 select_expand_connection	-	f2929686b07ef725
 select_gerber_object	-	f2929686b07ef725
 select_node_or_connection_item	-	f2929686b07ef725
+select_physical_connection	Pcb	119d310e454dd5e4
 send_drawings_backward	DrawingSelection	3e63c7f80bc8b5c6
 send_drawings_to_back	DrawingSelection	3e63c7f80bc8b5c6
 send_to_back	-	4e7c417219dca1bf
@@ -635,6 +641,12 @@ undo	Undo	2588764cf1718165
 undo_last_segment	DrawInProgress	ec51435422fc57f7
 unfill_selected	Pcb	0cb63c9a2aad9cbf
 unlock_board_items	Pcb	0cb63c9a2aad9cbf
+unroute_all	EditablePcb	22ecd9f10a206528
+unroute_component	EditablePcb	22ecd9f10a206528
+unroute_connection	EditablePcb	22ecd9f10a206528
+unroute_net	EditablePcb	22ecd9f10a206528
+unroute_room	EditablePcb	22ecd9f10a206528
+unroute_selected	EditablePcb	22ecd9f10a206528
 unselect_all	-	f2929686b07ef725
 untile_documents	Tiled	14233587d4d8c6b6
 unwaive_drc_violation	-	4e7c417219dca1bf

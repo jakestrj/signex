@@ -52,6 +52,11 @@ pub struct PcbRatsnest {
 }
 
 impl PcbRatsnest {
+    /// Net numbers whose ratsnest lines are currently hidden on `path`.
+    pub fn hidden_nets_for(&self, path: &Path) -> BTreeSet<u32> {
+        self.hidden_nets.get(path).cloned().unwrap_or_default()
+    }
+
     /// Record dirty copper regions for the revision step `from -> to` on `path`.
     /// Adjacent steps on the same board coalesce; non-adjacent steps drop the
     /// hint so the next [`Self::refresh`] falls back to a full repour.

@@ -29,6 +29,7 @@ impl Signex {
                 {
                     self.refresh_pcb_highlight();
                 }
+                self.update_shift_hover_at(at, tolerance_mm);
                 self.pcb_move_followed(at);
                 self.pcb_paste_followed(at);
                 self.pcb_place_followed(at);
@@ -129,11 +130,28 @@ impl Signex {
             PcbCanvasMsg::FootprintDragCancelled => {
                 // The press that discarded the drag also closes a menu.
                 self.end_pcb_carry();
+                self.handle_shift_hover_changed(false, None, 0.0);
                 self.close_context_menu_on_press()
             }
             PcbCanvasMsg::LayerWheelScrolled { at, up } => {
                 self.board_layer_wheel_scrolled(at, up);
                 Task::none()
+            }
+            PcbCanvasMsg::ShiftHoverChanged {
+                held,
+                at,
+                tolerance_mm,
+            } => {
+                self.handle_shift_hover_changed(held, at, tolerance_mm);
+                Task::none()
+            }
+            PcbCanvasMsg::NetHighlightClicked {
+                at,
+                tolerance_mm,
+                multi,
+            } => {
+                self.handle_net_highlight_click(at, tolerance_mm, multi);
+                self.close_context_menu_on_press()
             }
         }
     }
@@ -255,9 +273,12 @@ impl Signex {
         highlight.net = self.board_net_shapes();
         highlight.measure = self.board_measure_line();
         highlight.blocked = self.router_blocked_shapes();
+        highlight.obstacles = self.router_obstacle_shapes();
+        highlight.lookahead = self.router_lookahead_shapes();
         // The routing page's clearance boundary and length gauge (#3497).
         highlight.clearance = self.router_clearance_shapes();
         highlight.gauge = self.router_length_gauge();
+        highlight.snap = self.board_snap_indicator();
         let part = self.pcb_part_ghost(carry.as_ref());
         // A route or track run being drawn is drawn whole, never dimmed.
         let whole = part.is_none() && self.is_routing_board_track();

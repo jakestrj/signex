@@ -37,7 +37,21 @@ impl Signex {
             }
             return;
         }
+        if let PcbViewMsg::MaskedPercentSet(percent) = event {
+            self.set_pcb_masked_percent(percent);
+            return;
+        }
         self.edit_pcb_view(window, |view, copper| apply_event(view, copper, event));
+    }
+
+    /// Update the View Options "Masked Objects" slider (opacity percent of
+    /// non-focused nets): mirrors `ui_state.pcb_dim_others_percent = 100 - p`.
+    fn set_pcb_masked_percent(&mut self, percent: u8) {
+        let dim = 100u8.saturating_sub(percent.min(100));
+        self.ui_state.pcb_dim_others_percent = dim;
+        self.ui_state.preferences_draft_pcb_dim_others_percent = dim;
+        self.sync_board_net_focus();
+        self.refresh_pcb_layers_panel();
     }
 
     /// A layer colour event on the board at `path`: one `SetBoardOptions`
@@ -116,8 +130,16 @@ impl Signex {
         // not-fitted style (#3152, #3393).
         let not_fitted = self.board_not_fitted(path, board);
         let style = self.board_not_fitted_style(path);
-        PcbSnapshot::from_board_fitted_in(board, view, &not_fitted, style)
-            .with_designator_standard(self.document_state.designator_standard_for(path))
+        let mut snapshot = PcbSnapshot::from_board_fitted_in(board, view, &not_fitted, style)
+            .with_designator_standard(self.document_state.designator_standard_for(path));
+        let opts = view.options();
+        if opts.net_color_override {
+            snapshot.paint = snapshot.paint.with_net_colors(net_override_colors(board));
+        }
+        if opts.layer_colors_for_connections {
+            snapshot.paint = snapshot.paint.with_connection_layer(view.active_copper());
+        }
+        snapshot
     }
 
     /// [`Self::pcb_snapshot_for`] for what is on the cursor: a ghost is never
@@ -264,6 +286,13 @@ impl Signex {
             self.set_board_layer_colours(path, event);
             return true;
         }
+        if let PcbViewMsg::MaskedPercentSet(percent) = event {
+            if self.document_state.pcb_board(path).is_none() {
+                return false;
+            }
+            self.set_pcb_masked_percent(percent);
+            return true;
+        }
         self.edit_pcb_view_at(path, |view, layers| apply_event(view, layers, event))
     }
 
@@ -367,7 +396,41 @@ fn apply_event(view: &mut PcbLayerView, layers: &[LayerDef], event: PcbViewMsg) 
         PcbViewMsg::ObjectTransparencySet { kind, percent } => {
             view.set_object_transparency(kind, percent);
         }
+        PcbViewMsg::DimmedPercentSet(percent) => view.set_dimmed_percent(percent),
+        PcbViewMsg::HighlightedPercentSet(percent) => view.set_highlighted_percent(percent),
+        // App-level preference (`pcb_dim_others_percent`), handled above.
+        PcbViewMsg::MaskedPercentSet(_) => {}
+        PcbViewMsg::SingleLayerModeSet(mode) => view.set_single_layer_mode(mode),
+        PcbViewMsg::ViewOptionToggled(option) => view.toggle_view_option(option),
     }
+}
+
+/// Deterministic high-contrast per-net override colours for View Options ▸
+/// Net Color Override.
+fn net_override_colors(board: &PcbBoard) -> std::collections::BTreeMap<u32, [u8; 3]> {
+    const PALETTE: [[u8; 3]; 12] = [
+        [235, 87, 87],
+        [82, 184, 245],
+        [92, 214, 122],
+        [245, 189, 61],
+        [199, 112, 240],
+        [61, 214, 209],
+        [245, 133, 71],
+        [163, 219, 71],
+        [240, 107, 184],
+        [117, 158, 250],
+        [224, 209, 92],
+        [112, 230, 184],
+    ];
+    board
+        .nets
+        .iter()
+        .filter(|n| n.number != 0)
+        .map(|n| {
+            let idx = (n.number as usize) % PALETTE.len();
+            (n.number, PALETTE[idx])
+        })
+        .collect()
 }
 
 #[cfg(test)]

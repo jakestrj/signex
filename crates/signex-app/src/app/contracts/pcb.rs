@@ -94,6 +94,14 @@ pub enum PcbMsg {
     /// `toggle_route_clearance` or `toggle_route_length_gauge` ran (#3497):
     /// the routing page's switch flips.
     RouteToggleFlipped(crate::app::handlers::pcb_tool::RouteToggle),
+    /// `cycle_route_width` ran: step interactive routing width through rule &
+    /// preferred track widths.
+    RouteWidthCycled,
+    /// `cycle_route_via_style` ran: step interactive routing via style through
+    /// the board's via types.
+    RouteViaStyleCycled,
+    /// `cycle_route_gloss` ran: step interactive routing gloss effort.
+    RouteGlossCycled,
     /// `cycle_arc_mode` ran (#2373): the Arc tool draws its next arc by
     /// centre, by edge or at any angle.
     ArcModeStepped,
@@ -167,6 +175,15 @@ pub enum BoardNetMsg {
     /// `highlight_board_net` ran, or a Net Inspector row's Highlight was
     /// pressed: the net is drawn bright, or no longer when it already is.
     HighlightRequested(Option<String>),
+    /// `clear_board_net_highlight` ran (`Shift+C` / `~`): clear all persistent
+    /// net highlights on the active board without clearing selection.
+    ClearRequested,
+    /// `select_connected_copper`: select routed copper connected to selection.
+    SelectConnectedCopperRequested,
+    /// `select_physical_connection`: select connected copper + endpoint pads.
+    SelectPhysicalConnectionRequested,
+    /// Hide or show ratsnest lines for the selected or hovered net.
+    ToggleRatsnestRequested,
 }
 
 /// The board Tools edits (#2408, #2409), each asked for by its command on
@@ -195,6 +212,18 @@ pub enum BoardToolsMsg {
     PadShapesRemoveRequested,
     /// `restore_pad_shapes` (#3499): its dialog opens on the board in view.
     PadShapesRestoreRequested,
+    /// `unroute_net`: delete unlocked tracks, copper arcs, and vias on the net.
+    UnrouteNetRequested,
+    /// `unroute_connection`: delete unlocked connected copper branch.
+    UnrouteConnectionRequested,
+    /// `unroute_component`: delete unlocked branches touching selected footprints.
+    UnrouteComponentRequested,
+    /// `unroute_room`: delete unlocked copper inside selected rooms.
+    UnrouteRoomRequested,
+    /// `unroute_selected`: delete unlocked tracks, copper arcs, and vias in selection.
+    UnrouteSelectedRequested,
+    /// `unroute_all`: delete all unlocked tracks, copper arcs, and vias on the board.
+    UnrouteAllRequested,
 }
 
 /// Length tuning asked for on the board in view (#2389), from the PCB
@@ -390,6 +419,17 @@ pub enum PcbViewMsg {
         kind: signex_renderer::pcb::BoardObject,
         percent: u8,
     },
+    /// View Options ▸ Mask and Dim Settings ▸ Dimmed Objects opacity percent.
+    DimmedPercentSet(u8),
+    /// View Options ▸ Mask and Dim Settings ▸ Highlighted Objects opacity percent.
+    HighlightedPercentSet(u8),
+    /// View Options ▸ Mask and Dim Settings ▸ Masked Objects opacity percent
+    /// (maps to `100 - pcb_dim_others_percent`).
+    MaskedPercentSet(u8),
+    /// View Options ▸ General Settings ▸ Single Layer (`Off`, `On`, `Mono`).
+    SingleLayerModeSet(signex_renderer::pcb::SingleLayerMode),
+    /// View Options ▸ Additional Options checkbox toggled.
+    ViewOptionToggled(signex_renderer::pcb::BoardViewOption),
 }
 
 /// What the user did about the turn of a board view on screen (#2316). View

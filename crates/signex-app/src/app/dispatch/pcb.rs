@@ -86,6 +86,18 @@ impl Signex {
                 self.flip_route_toggle(toggle);
                 Task::none()
             }
+            PcbMsg::RouteWidthCycled => {
+                self.cycle_route_width();
+                Task::none()
+            }
+            PcbMsg::RouteViaStyleCycled => {
+                self.cycle_route_via_style();
+                Task::none()
+            }
+            PcbMsg::RouteGlossCycled => {
+                self.cycle_route_gloss();
+                Task::none()
+            }
             PcbMsg::ArcModeStepped => {
                 self.step_arc_mode();
                 Task::none()

@@ -136,6 +136,13 @@ impl Signex {
             // A board's net rows (#2403).
             NetInspectorMsg::BoardNetSelected(net) => self.select_board_net(Some(&net)),
             NetInspectorMsg::BoardNetHighlighted(net) => self.highlight_board_net(Some(&net)),
+            NetInspectorMsg::BoardNetRatsnestToggled(net) => {
+                if let Some(path) = self.active_tab_path() {
+                    self.interaction_state.pcb_ratsnest.toggle_net(&path, net);
+                    self.sync_pcb_canvas_from_visible_board();
+                    self.document_view.net_nav.inspector_stamp = None;
+                }
+            }
             // A schematic net row's hover and its Highlight (mockup row 58).
             NetInspectorMsg::NetRowEntered(net) => self.hover_net_row(Some(net)),
             NetInspectorMsg::NetRowLeft(net) => {
@@ -228,9 +235,14 @@ impl Signex {
         self.document_view.net_nav.inspector_stamp = Some(stamp);
         // With a board in view the panel lists the board's nets (#2403).
         if let Some(board) = self.active_pcb() {
+            let hidden = self
+                .active_tab_path()
+                .map(|p| self.interaction_state.pcb_ratsnest.hidden_nets_for(&p))
+                .unwrap_or_default();
             let rows = crate::app::handlers::pcb_query::board_net_rows(
                 board,
                 &self.ui_state.net_inspector,
+                &hidden,
             );
             self.document_view.net_nav.inspector_source = None;
             self.document_view.panel_ctx.net_inspector = NetInspectorView {

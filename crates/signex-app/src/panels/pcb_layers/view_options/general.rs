@@ -90,23 +90,33 @@ pub(super) fn rows<'a>(panel: &PcbLayersPanel, ctx: &PanelContext) -> Vec<Elemen
             toggle_3d.filter(|_| !panel.board_3d),
         ),
     ]);
-    let toggle_single = Some(PanelMsg::PcbLayers(PcbViewMsg::SingleLayerModeToggled));
+    use signex_renderer::pcb::SingleLayerMode;
+    let mode = panel.single_layer_mode;
+    let set_mode = |target: SingleLayerMode| {
+        (mode != target).then_some(PanelMsg::PcbLayers(PcbViewMsg::SingleLayerModeSet(target)))
+    };
     let single = segmented(vec![
         cell(
             panel,
             ctx,
             ids::PCB_VIEW_OFF,
-            !panel.single_layer,
-            toggle_single.clone().filter(|_| panel.single_layer),
+            mode == SingleLayerMode::Off,
+            set_mode(SingleLayerMode::Off),
         ),
         cell(
             panel,
             ctx,
             ids::PCB_VIEW_ON,
-            panel.single_layer,
-            toggle_single.filter(|_| !panel.single_layer),
+            mode == SingleLayerMode::On,
+            set_mode(SingleLayerMode::On),
         ),
-        cell(panel, ctx, ids::PCB_VIEW_MONO, false, None),
+        cell(
+            panel,
+            ctx,
+            ids::PCB_VIEW_MONO,
+            mode == SingleLayerMode::Mono,
+            set_mode(SingleLayerMode::Mono),
+        ),
     ]);
     let single_caption = hint_tooltip(
         caption(ctx, t!(i18n, ids::PCB_VIEW_SINGLE_LAYER_SHORT)),

@@ -437,7 +437,7 @@ impl OpenOverlays {
             // and `claim_keymap_recorder`, which resolve against live
             // `ui_state` and never reach this table (#557). The hover
             // tooltip is not dismissible at all.
-            OverlayId::CommandPalette | OverlayId::HoverTooltip => None,
+            OverlayId::CommandPalette | OverlayId::HoverTooltip | OverlayId::RouteHud => None,
             OverlayId::StockCopy => self.library_stock_copy_open.then(|| {
                 Message::Library(crate::library::messages::LibraryMessage::StockCopy(
                     crate::library::stock_copy::StockCopyMsg::Cancelled,

@@ -81,6 +81,21 @@ pub struct RouterState {
     pub gloss: RouteGlossState,
     /// Cached spatial index for the current `(revision, draft)`.
     pub world_cache: Option<CachedRouteIndex>,
+    /// Per-click snapshots for Backspace mid-route leg undo.
+    pub undo_stack: Vec<RouteStepSnapshot>,
+}
+
+/// Snapshot of a routing session before one leg/via click, restored by
+/// Backspace (`remove_last_vertex` / `undo_last_segment`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteStepSnapshot {
+    pub points: Vec<Point>,
+    pub route: Option<TrackStyle>,
+    pub draft: RouteDraft,
+    pub gloss: RouteGlossState,
+    pub joined: Vec<(Uuid, Uuid, u32)>,
+    pub joined_lines: Vec<String>,
+    pub bus: Option<BusRoute>,
 }
 
 /// The nets of a pair or bus route and the tracks they run in. The centre
@@ -104,6 +119,8 @@ pub struct RouterPreview {
     /// nothing.
     pub refused: Option<String>,
     pub aimed: Vec<Segment>,
+    /// Offending copper/keepout obstacles colliding with `aimed` when refused.
+    pub obstacles: Vec<pcb_geom::Shape>,
     /// The via at the leg's end that reaches a pad off its layer.
     pub end_via: Option<Via>,
 }
@@ -231,6 +248,7 @@ impl Signex {
         let terminates = self.interaction_state.route_page.toggles.terminate_at_pad
             && stopped.is_none()
             && (joined.is_some() || reaches_pad_of(board, anchor, at, style.net));
+        self.push_route_undo();
         if let Some(session) = self.own_board_tool_mut() {
             session.points.push(reached);
             session.route = Some(style);
@@ -319,8 +337,152 @@ impl Signex {
                 joined_lines: Vec::new(),
                 gloss: RouteGlossState::default(),
                 world_cache: None,
+                undo_stack: Vec::new(),
             });
         }
+    }
+
+    /// Record the current routing state onto `router.undo_stack` before
+    /// committing a new leg or via so Backspace can step back cleanly.
+    pub(super) fn push_route_undo(&mut self) {
+        let Some(session) = self.own_board_tool_mut() else {
+            return;
+        };
+        let points = session.points.clone();
+        let route = session.route;
+        if let Some(router) = session.router.as_mut() {
+            let snap = RouteStepSnapshot {
+                points,
+                route,
+                draft: router.draft.clone(),
+                gloss: router.gloss.clone(),
+                joined: router.joined.clone(),
+                joined_lines: router.joined_lines.clone(),
+                bus: router.bus.clone(),
+            };
+            router.undo_stack.push(snap);
+        }
+    }
+
+    /// Whether `window` (`None`: main) has a PCB placement/routing tool with at
+    /// least one placed point or an armed floating via.
+    pub(crate) fn has_board_drawing_in(&self, window: Option<iced::window::Id>) -> bool {
+        let undocked = window.filter(|id| self.ui_state.main_window_id != Some(*id));
+        let path = match undocked {
+            Some(id) => self.undocked_pcb_path(id),
+            None => self.active_tab_path(),
+        };
+        self.interaction_state
+            .pcb_tool
+            .as_ref()
+            .is_some_and(|s| s.is_for(path.as_deref(), undocked) && !s.points.is_empty())
+    }
+
+    /// Backspace mid-route on a board: cancels an armed floating via, else pops
+    /// the last committed leg/via/vertex while keeping the tool armed. Returns
+    /// `true` when the board tool consumed the key.
+    pub(crate) fn pop_board_route_leg(&mut self) -> bool {
+        let Some((tool, has_points, pending_via, has_router)) = self.own_board_tool().map(|s| {
+            (
+                s.tool,
+                !s.points.is_empty(),
+                s.pending_via,
+                s.router.is_some(),
+            )
+        }) else {
+            return false;
+        };
+        if !has_points {
+            return false;
+        }
+        // 1. If a floating via is armed, cancel it and restore the leg's layer.
+        if let Some(pending) = pending_via {
+            if let Some(session) = self.own_board_tool_mut() {
+                session.pending_via = None;
+                if let Some(router) = session.router.as_mut() {
+                    router.preview = None;
+                }
+            }
+            self.apply_pcb_view_event(
+                self.interaction_state.acting_window,
+                crate::app::PcbViewMsg::ActiveLayerPicked(
+                    signex_types::pcb_layer::PcbLayer::Copper(pending.leg_layer),
+                ),
+            );
+            self.refresh_pcb_highlight();
+            return true;
+        }
+        // 2. Router-backed tools (InteractiveRouting, QuickRoute, DiffPair, MultiRoute).
+        if has_router {
+            let popped = self
+                .own_board_tool_mut()
+                .and_then(|s| s.router.as_mut())
+                .and_then(|r| r.undo_stack.pop());
+            if let Some(snap) = popped {
+                let target_layer = snap
+                    .bus
+                    .as_ref()
+                    .map(|b| b.style.layer)
+                    .or_else(|| snap.route.map(|r| r.layer));
+                if let Some(session) = self.own_board_tool_mut() {
+                    session.points = snap.points;
+                    session.route = snap.route;
+                    session.note = None;
+                    if let Some(router) = session.router.as_mut() {
+                        router.draft = snap.draft;
+                        router.gloss = snap.gloss;
+                        router.joined = snap.joined;
+                        router.joined_lines = snap.joined_lines;
+                        router.bus = snap.bus;
+                        router.preview = None;
+                        router.refused = false;
+                        router.world_cache = None;
+                    }
+                }
+                if let Some(layer) = target_layer {
+                    self.apply_pcb_view_event(
+                        self.interaction_state.acting_window,
+                        crate::app::PcbViewMsg::ActiveLayerPicked(
+                            signex_types::pcb_layer::PcbLayer::Copper(layer),
+                        ),
+                    );
+                }
+                self.refresh_route_gloss();
+                self.sync_route_ratsnest();
+                self.refresh_pcb_highlight();
+                return true;
+            }
+            // Only the start point is placed: drop the route, keep the tool armed.
+            self.drop_board_shape();
+            return true;
+        }
+        // 3. Track tool commits one board undo step per click.
+        if tool == BoardPlaceTool::Track {
+            let multi_path = self
+                .own_board_tool()
+                .filter(|s| s.points.len() > 1)
+                .map(|s| s.path.clone());
+            if let Some(_path) = multi_path {
+                if let Some(session) = self.own_board_tool_mut() {
+                    session.points.pop();
+                    session.note = None;
+                }
+                let _ = self.update(crate::app::Message::Edit(crate::app::EditMsg::Undo));
+                self.sync_route_ratsnest();
+                self.refresh_pcb_highlight();
+                return true;
+            }
+            self.drop_board_shape();
+            return true;
+        }
+        // 4. Multi-point polygon/area/line tools: pop the last placed corner.
+        if let Some(session) = self.own_board_tool_mut() {
+            session.points.pop();
+            session.note = None;
+            self.refresh_pcb_highlight();
+            return true;
+        }
+        false
     }
 
     /// Why a click off copper of a net started no route: on a board with no
@@ -625,6 +787,7 @@ impl Signex {
             leg: None,
             refused: None,
             aimed: Vec::new(),
+            obstacles: Vec::new(),
             end_via: None,
         };
         if key.cursor == key.anchor {
@@ -681,6 +844,7 @@ impl Signex {
             }
         };
         out.aimed = draw::track_run(key.anchor, key.cursor, key.corner, style, Uuid::nil);
+        out.obstacles = blocked_obstacles(board, router, &out.aimed);
         out.refused = Some(why);
         out
     }
@@ -743,6 +907,94 @@ impl Signex {
             .filter_map(|track| pcb_geom::track_shape(track).ok())
             .collect()
     }
+
+    /// Offending copper/keepout obstacles colliding with the blocked route leg.
+    pub(crate) fn router_obstacle_shapes(&self) -> Vec<pcb_geom::Shape> {
+        self.current_router_preview()
+            .map(|held| held.obstacles.clone())
+            .unwrap_or_default()
+    }
+
+    /// The pointer-tracking look-ahead preview leg shapes (styled distinctly
+    /// from committed draft segments).
+    pub(crate) fn router_lookahead_shapes(&self) -> Vec<pcb_geom::Shape> {
+        let Some(session) = self.own_board_tool() else {
+            return Vec::new();
+        };
+        if let Some(held) = self.current_router_preview()
+            && let Some(leg) = &held.leg
+        {
+            return leg
+                .tracks
+                .iter()
+                .filter_map(|t| pcb_geom::track_shape(t).ok())
+                .collect();
+        }
+        if session.tool == BoardPlaceTool::Track
+            && let (Some(&anchor), Some(cursor), Some(style)) =
+                (session.points.last(), session.cursor, session.route)
+            && anchor != cursor
+        {
+            let corner = self.interaction_state.board_corner_rule();
+            return draw::track_run(anchor, cursor, corner, style, Uuid::nil)
+                .iter()
+                .filter_map(|t| pcb_geom::track_shape(t).ok())
+                .collect();
+        }
+        Vec::new()
+    }
+}
+
+/// Find the copper/keepout shapes colliding with `aimed` segments when a
+/// preview leg is blocked, so the highlight layer can light up the exact
+/// offending obstacles.
+pub(super) fn blocked_obstacles(
+    board: &PcbBoard,
+    router: &RouterState,
+    aimed: &[Segment],
+) -> Vec<pcb_geom::Shape> {
+    if aimed.is_empty() {
+        return Vec::new();
+    }
+    let rules = &router.rules;
+    let clearance = |a: &CopperItem, b: &CopperItem| rules.clearance_between(a, b);
+    let index = match router
+        .world_cache
+        .as_ref()
+        .filter(|c| c.draft == router.draft)
+    {
+        Some(cached) => Arc::clone(&cached.index),
+        None => route_index_for(board, &router.draft),
+    };
+    let world =
+        pcb_geom::route::RouteWorld::from_index(index, &clearance, rules.widest_clearance());
+    let mut out = Vec::new();
+    for seg in aimed {
+        let Some(layer) =
+            signex_types::format::parse_pcb_layer(&seg.layer).and_then(|l| l.copper())
+        else {
+            continue;
+        };
+        let Ok(pcb_geom::Shape::Capsule { a, b, radius }) = pcb_geom::track_shape(seg) else {
+            continue;
+        };
+        let new = pcb_geom::route::NewCopper::track(
+            a,
+            b,
+            radius,
+            seg.net,
+            1u32 << pcb_geom::layer_bit(layer),
+        );
+        for conflict in world.conflict_shapes(&new) {
+            if !out.contains(&conflict) {
+                out.push(conflict);
+                if out.len() >= 16 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Route `leg` with the route's rules, in the corner rule and mode given,

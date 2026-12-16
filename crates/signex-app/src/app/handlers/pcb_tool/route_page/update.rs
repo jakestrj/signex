@@ -109,6 +109,100 @@ impl Signex {
         self.set_route_toggle(toggle, !on);
     }
 
+    /// `cycle_route_width` (Alt+W): step the active route width through rule
+    /// preferred/min and standard favorite widths (clamped to rule limits),
+    /// logging the new width in Messages.
+    pub(crate) fn cycle_route_width(&mut self) {
+        let Some((path, board)) = self.active_tab_path().zip(self.active_pcb()) else {
+            return;
+        };
+        let default_w = default_track_width(board);
+        let mut choices: Vec<f64> = vec![default_w, 0.15, 0.2, 0.25, 0.4, 0.5, 1.0];
+        if let Ok((rules, classes)) = self.board_design_rules(&path, board) {
+            let net = self
+                .own_board_tool()
+                .and_then(|s| s.route.map(|r| r.net))
+                .unwrap_or(0);
+            let layer = self.pcb_active_layer();
+            let base = TrackStyle {
+                layer,
+                width_mm: default_w,
+                net,
+                end_cap: Default::default(),
+            };
+            let rule_w = rule_width(board, &classes, &rules, &base);
+            choices.insert(0, rule_w);
+            for w in &mut choices {
+                *w = rule_width(
+                    board,
+                    &[],
+                    &rules,
+                    &TrackStyle {
+                        width_mm: *w,
+                        ..base
+                    },
+                );
+            }
+        }
+        choices.sort_by(|a, b| a.total_cmp(b));
+        choices.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        if choices.is_empty() {
+            return;
+        }
+        let current = self
+            .interaction_state
+            .route_page
+            .overrides
+            .width_mm
+            .or_else(|| {
+                self.own_board_tool()
+                    .and_then(|s| s.route.map(|r| r.width_mm))
+            })
+            .unwrap_or(default_w);
+        let next = choices
+            .iter()
+            .copied()
+            .find(|&w| w > current + 1e-4)
+            .unwrap_or(choices[0]);
+        self.set_route_override(RouteField::Width, Some(next));
+        crate::diagnostics::log_info(format!("Route width: {next:.3} mm"));
+    }
+
+    /// `cycle_route_via_style` (Shift+V / Alt+V): cycle the route's via style
+    /// through the board's defined via types.
+    pub(crate) fn cycle_route_via_style(&mut self) {
+        let Some(board) = self.active_pcb() else {
+            return;
+        };
+        let defs = via_types(board);
+        if defs.is_empty() {
+            return;
+        }
+        let current = self.interaction_state.route_page.overrides.via_style;
+        let idx = current
+            .and_then(|k| defs.iter().position(|d| d.key() == k))
+            .map_or(0, |i| (i + 1) % defs.len());
+        let picked = &defs[idx];
+        self.pick_route_via_style(picked.key());
+        crate::diagnostics::log_info(format!(
+            "Route via style: {:.3} / {:.3} mm",
+            picked.diameter, picked.drill
+        ));
+    }
+
+    /// `cycle_route_gloss` (Shift+G / Alt+G): cycle gloss effort Off -> Weak ->
+    /// Strong -> Off.
+    pub(crate) fn cycle_route_gloss(&mut self) {
+        let cur = self.interaction_state.route_page.gloss.route;
+        let next = match cur {
+            GlossEffort::Off => GlossEffort::Weak,
+            GlossEffort::Weak => GlossEffort::Strong,
+            GlossEffort::Strong => GlossEffort::Off,
+        };
+        self.pick_route_gloss(false, next);
+        crate::diagnostics::log_info(format!("Route gloss effort: {}", next.token()));
+    }
+
     fn fold_route_section(&mut self, section: RouteSection) {
         let folded = &mut self.interaction_state.route_page.folded;
         if let Some(at) = folded.iter().position(|s| *s == section) {

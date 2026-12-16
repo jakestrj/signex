@@ -33,6 +33,12 @@ impl Signex {
                 if let Some(task) = self.toggle_board_tool_pause() {
                     return Task::batch([task, self.finish_update()]);
                 }
+                // On a PCB with no tool armed, Tab progressively expands the
+                // selected copper (segment -> trace chain -> physical connection
+                // -> entire net).
+                if self.expand_pcb_selection_tab() {
+                    return self.finish_update();
+                }
                 // Pasted content has no pre-placement properties: the Tab form
                 // belongs to a part on the cursor and the legacy tools.
                 if self
@@ -554,6 +560,9 @@ impl Signex {
     /// A polyline buffers every click until Enter / double-click, so it drops
     /// the last buffered point.
     fn pop_pending_vertex(&mut self) -> bool {
+        if self.pop_board_route_leg() {
+            return true;
+        }
         if self.interaction_state.wire_drawing {
             self.interaction_state.wire_drawing = false;
             self.interaction_state.wire_points.clear();

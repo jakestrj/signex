@@ -726,3 +726,93 @@ fn ctrl_shift_pixel_wheel_accumulates_to_one_notch() {
     );
     assert_eq!(rig.canvas.live_camera(), before);
 }
+
+#[test]
+fn alt_click_and_alt_shift_click_emit_net_highlight_clicked() {
+    let mut rig = rig();
+
+    rig.mods(Modifiers::ALT);
+    rig.press(100.0, 80.0);
+    let single = rig.release(100.0, 80.0).expect("Alt+Click");
+    assert!(
+        matches!(
+            single,
+            PcbCanvasMsg::NetHighlightClicked { multi: false, .. }
+        ),
+        "{single:?}"
+    );
+
+    rig.mods(Modifiers::ALT | Modifiers::SHIFT);
+    rig.press(100.0, 80.0);
+    let multi = rig.release(100.0, 80.0).expect("Alt+Shift+Click");
+    assert!(
+        matches!(multi, PcbCanvasMsg::NetHighlightClicked { multi: true, .. }),
+        "{multi:?}"
+    );
+
+    // When a tool waits for clicks, Alt+Click stays a plain tool click.
+    rig.canvas.set_clicks_only(true);
+    rig.mods(Modifiers::ALT);
+    rig.press(100.0, 80.0);
+    let tool_click = rig.release(100.0, 80.0).expect("tool click");
+    assert!(
+        matches!(tool_click, PcbCanvasMsg::Clicked { .. }),
+        "{tool_click:?}"
+    );
+}
+
+#[test]
+fn shift_modifier_emits_shift_hover_changed_on_enter_and_release() {
+    let mut rig = rig();
+    // Holding Shift over the canvas activates momentary same-net hover.
+    let on = rig.send(
+        Event::Keyboard(KeyEvent::ModifiersChanged(Modifiers::SHIFT)),
+        at(100.0, 80.0),
+    );
+    assert!(
+        matches!(
+            on,
+            Some(PcbCanvasMsg::ShiftHoverChanged {
+                held: true,
+                at: Some(_),
+                ..
+            })
+        ),
+        "{on:?}"
+    );
+
+    // Releasing Shift turns it off.
+    let off = rig.send(
+        Event::Keyboard(KeyEvent::ModifiersChanged(Modifiers::empty())),
+        at(100.0, 80.0),
+    );
+    assert!(
+        matches!(
+            off,
+            Some(PcbCanvasMsg::ShiftHoverChanged {
+                held: false,
+                at: None,
+                ..
+            })
+        ),
+        "{off:?}"
+    );
+
+    // Leaving the window while Shift is held also clears it.
+    let _ = rig.send(
+        Event::Keyboard(KeyEvent::ModifiersChanged(Modifiers::SHIFT)),
+        at(100.0, 80.0),
+    );
+    let left = rig.send(Event::Mouse(mouse::Event::CursorLeft), at(-1.0, -1.0));
+    assert!(
+        matches!(
+            left,
+            Some(PcbCanvasMsg::ShiftHoverChanged {
+                held: false,
+                at: None,
+                ..
+            })
+        ),
+        "{left:?}"
+    );
+}

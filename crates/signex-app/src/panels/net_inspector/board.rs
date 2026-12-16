@@ -56,6 +56,7 @@ fn table<'a>(ctx: &'a PanelContext, view: &'a BoardNetView) -> Element<'a, Panel
         head(ids::BOARD_NETS_COLUMN_STATE, STATE_W),
         blank(),
         blank(),
+        blank(),
     ];
     let rows = view.nets.iter().map(|net| net_row(ctx, net)).collect();
     let note = container(
@@ -125,6 +126,17 @@ fn net_row<'a>(ctx: &'a PanelContext, net: &'a BoardNetRow) -> TableRow<'a, Pane
         action(
             ids::BOARD_NETS_HIGHLIGHT,
             NetInspectorMsg::BoardNetHighlighted(net.name.clone()),
+        ),
+        TableCell::Element(
+            signex_widgets::button(
+                iced::widget::svg(crate::panels::pcb_layers::eye_handle(net.ratsnest_hidden))
+                    .width(Length::Fixed(14.0))
+                    .height(Length::Fixed(14.0)),
+            )
+            .padding([SP.xs, SP.xs])
+            .on_press(msg(NetInspectorMsg::BoardNetRatsnestToggled(net.number)))
+            .style(crate::styles::menu_item(tokens))
+            .boxed(),
         ),
     ])
 }

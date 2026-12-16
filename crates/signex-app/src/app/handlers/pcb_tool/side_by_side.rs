@@ -46,6 +46,10 @@ impl Signex {
             }
             return;
         };
+        if let Some(pending) = self.own_board_tool().and_then(|s| s.pending_via) {
+            self.bus_place_pending_via(tool, at, pending);
+            return;
+        }
         if self.clicks_run_end(at, anchor) {
             self.end_route_shape();
             return;
@@ -60,6 +64,7 @@ impl Signex {
         }
         match self.bus_leg(anchor, at) {
             Ok((centre, draft)) => {
+                self.push_route_undo();
                 if let Some(session) = self.own_board_tool_mut() {
                     session.points = centre;
                     if let Some(router) = session.router.as_mut() {
@@ -159,6 +164,7 @@ impl Signex {
                 joined_lines: Vec::new(),
                 gloss: Default::default(),
                 world_cache: None,
+                undo_stack: Vec::new(),
             });
         }
         Ok(())
@@ -225,9 +231,17 @@ impl Signex {
     /// the pointer added, drawn into `preview` unchecked: where the next
     /// click routes.
     pub(super) fn bus_route_preview(&self, session: &BoardToolSession, preview: &mut PcbBoard) {
+        if let Some(pending) = session.pending_via {
+            self.bus_preview_pending_via(session, pending, preview);
+            return;
+        }
         let Some(bus) = session.router.as_ref().and_then(|r| r.bus.as_ref()) else {
             return;
         };
+        if let Some(router) = session.router.as_ref() {
+            preview.segments.extend(router.draft.tracks.iter().cloned());
+            preview.vias.extend(router.draft.vias.iter().cloned());
+        }
         let mut centre = session.points.clone();
         let next = session.cursor.filter(|c| centre.last() != Some(c));
         centre.extend(next);

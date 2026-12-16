@@ -400,6 +400,11 @@
     "category": "view"
   },
   {
+    "id": "clear_board_net_highlight",
+    "group": "Pcb",
+    "category": "select"
+  },
+  {
     "id": "clear_net_color",
     "group": "Schematic",
     "category": "view"
@@ -535,7 +540,22 @@
     "category": "view"
   },
   {
+    "id": "cycle_route_gloss",
+    "group": "Pcb",
+    "category": "pcb"
+  },
+  {
     "id": "cycle_route_mode",
+    "group": "Pcb",
+    "category": "pcb"
+  },
+  {
+    "id": "cycle_route_via_style",
+    "group": "Pcb",
+    "category": "pcb"
+  },
+  {
+    "id": "cycle_route_width",
     "group": "Pcb",
     "category": "pcb"
   },
@@ -2560,6 +2580,11 @@
     "category": "select"
   },
   {
+    "id": "select_connected_copper",
+    "group": "Pcb",
+    "category": "select"
+  },
+  {
     "id": "select_connection",
     "group": "Schematic",
     "category": "select"
@@ -2577,6 +2602,11 @@
   {
     "id": "select_node_or_connection_item",
     "group": "Schematic",
+    "category": "select"
+  },
+  {
+    "id": "select_physical_connection",
+    "group": "Pcb",
     "category": "select"
   },
   {
@@ -3178,6 +3208,36 @@
     "id": "unlock_board_items",
     "group": "Pcb",
     "category": "modify"
+  },
+  {
+    "id": "unroute_all",
+    "group": "Pcb",
+    "category": "pcb"
+  },
+  {
+    "id": "unroute_component",
+    "group": "Pcb",
+    "category": "pcb"
+  },
+  {
+    "id": "unroute_connection",
+    "group": "Pcb",
+    "category": "pcb"
+  },
+  {
+    "id": "unroute_net",
+    "group": "Pcb",
+    "category": "pcb"
+  },
+  {
+    "id": "unroute_room",
+    "group": "Pcb",
+    "category": "pcb"
+  },
+  {
+    "id": "unroute_selected",
+    "group": "Pcb",
+    "category": "pcb"
   },
   {
     "id": "unselect_all",

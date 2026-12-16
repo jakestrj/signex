@@ -52,6 +52,7 @@ impl Signex {
                 via: via.map(|via| rule_via(via, &router.rules)),
                 ..RoutedLeg::default()
             };
+            self.push_route_undo();
             if let Some(session) = self.own_board_tool_mut() {
                 session.points.push(at);
                 session.route = Some(style);
