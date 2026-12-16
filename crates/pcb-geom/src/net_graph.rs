@@ -32,7 +32,9 @@ use crate::region::Polygon;
 use crate::shape::{Shape, closest_on_segment, segment_distance_bounds, segments_intersect};
 use crate::union_find::UnionFind;
 use crate::units::PointNm;
-use crate::zone_fill::{zone_area, zone_fills_of_nets};
+use crate::zone_fill::{
+    ZoneFill, ZoneFills, zone_area, zone_fills_of_nets, zone_fills_of_nets_on_layers,
+};
 
 /// What kind of copper a node is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,11 +129,60 @@ pub fn end_contacts(board: &PcbBoard, net: u32, route: &BTreeSet<ItemRef>) -> Ve
 /// ([`left_alone`]). `false` when either board's copper of `nets` cannot
 /// all be read.
 pub fn islands_match(before: &PcbBoard, after: &PcbBoard, nets: &BTreeSet<u32>) -> bool {
+    islands_match_with_fills(before, after, nets, None, u32::MAX, u32::MAX)
+}
+
+/// [`islands_match`] that reuses precomputed `board_fills` on layers untouched
+/// by `draft_layers` and shares `before`'s fills with `after` on layers
+/// untouched by `gloss_layers` (where `before` and `after` have identical
+/// copper, so pour fills cannot differ).
+pub fn islands_match_with_fills(
+    before: &PcbBoard,
+    after: &PcbBoard,
+    nets: &BTreeSet<u32>,
+    board_fills: Option<&ZoneFills>,
+    draft_layers: u32,
+    gloss_layers: u32,
+) -> bool {
     let (Some(old), Some(new)) = (net_graph(before, nets), net_graph(after, nets)) else {
         return false;
     };
-    let (was, was_pieces) = old.item_islands(before);
-    let (now, now_pieces) = new.item_islands(after);
+    let reuse_board_layers = if board_fills.is_some() {
+        !draft_layers
+    } else {
+        0
+    };
+    let shared_before_layers = !reuse_board_layers & !gloss_layers;
+    let diff_layers = !reuse_board_layers & gloss_layers;
+
+    let before_needed = shared_before_layers | diff_layers;
+    let before_fills = if before_needed != 0 {
+        zone_fills_of_nets_on_layers(before, nets, before_needed)
+    } else {
+        ZoneFills::default()
+    };
+    let after_fills = if diff_layers != 0 {
+        zone_fills_of_nets_on_layers(after, nets, diff_layers)
+    } else {
+        ZoneFills::default()
+    };
+
+    let (was, was_pieces) = old.item_islands_with(before, |zone_index, zone_layers| {
+        if zone_layers & reuse_board_layers != 0 {
+            board_fills.and_then(|f| f.of(zone_index))
+        } else {
+            before_fills.of(zone_index)
+        }
+    });
+    let (now, now_pieces) = new.item_islands_with(after, |zone_index, zone_layers| {
+        if zone_layers & reuse_board_layers != 0 {
+            board_fills.and_then(|f| f.of(zone_index))
+        } else if zone_layers & diff_layers != 0 {
+            after_fills.of(zone_index)
+        } else {
+            before_fills.of(zone_index)
+        }
+    });
     if left_alone(&was_pieces, &now_pieces) {
         return false;
     }
@@ -622,8 +673,22 @@ impl NetGraph {
     /// The island of every item of the graph on `board` (the board it was
     /// built from), the zones joining through their copper; and every piece
     /// of zone copper, marked when its island holds no item.
-    fn item_islands(&self, board: &PcbBoard) -> (BTreeMap<ItemRef, usize>, Vec<ZonePiece>) {
-        let (areas, _) = self.zone_copper(board);
+    fn item_islands_with<'a>(
+        &self,
+        board: &PcbBoard,
+        fill_of: impl Fn(usize, u32) -> Option<&'a ZoneFill>,
+    ) -> (BTreeMap<ItemRef, usize>, Vec<ZonePiece>) {
+        let mut areas: Vec<(u32, u32, Polygon)> = Vec::new();
+        for zone in &self.zones {
+            if board.zones[zone.index].is_pour() {
+                let pieces = fill_of(zone.index, zone.layers).map(|f| f.pieces.as_slice());
+                for piece in pieces.unwrap_or_default() {
+                    areas.push((zone.net, zone.layers, piece.clone()));
+                }
+            } else {
+                areas.push((zone.net, zone.layers, zone.outline.clone()));
+            }
+        }
         let links = self.area_links(&areas);
         let roots = self.islands(areas.len(), &links, &BTreeSet::new());
         let count = self.nodes.len();

@@ -742,3 +742,81 @@ fn a_pour_keeps_its_clearance_from_a_copper_rectangle() {
     b.graphics = vec![rectangle("BottomCopper")];
     assert_eq!(twice_area(&pieces(&b)), FULL, "another layer is not cut");
 }
+
+#[test]
+fn incremental_zone_fills_matches_full_on_layer_and_priority_cascade() {
+    // Two overlapping pours on TopCopper (priority 20 net 1, priority 10 net 2)
+    // and one pour on BottomCopper (net 1).
+    let mut b = board(Vec::new());
+    let mut top_hi = zone(1, 1, POUR_FILL, "TopCopper", (-10.0, -10.0, 10.0, 10.0));
+    top_hi.priority = 20;
+    let mut top_lo = zone(2, 2, POUR_FILL, "TopCopper", (-10.0, -10.0, 10.0, 10.0));
+    top_lo.priority = 10;
+    let bot = zone(3, 1, POUR_FILL, "BottomCopper", (-10.0, -10.0, 10.0, 10.0));
+    b.zones = vec![top_hi, top_lo, bot];
+
+    let initial = zone_fills(&b);
+
+    // 1) Add a track on TopCopper outside every pour: incremental should match full.
+    let far_track = Segment {
+        uuid: Uuid::from_u128(900),
+        start: Point::new(20.0, 0.0),
+        end: Point::new(25.0, 0.0),
+        width: 0.25,
+        layer: "TopCopper".into(),
+        net: 3,
+        locked: false,
+        attributes: Default::default(),
+        unknown_columns: Default::default(),
+    };
+    b.segments.push(far_track.clone());
+    let mut dirty = PourDirty::default();
+    dirty.add_segment(&far_track);
+    let inc1 = zone_fills_incremental(&b, &initial, &dirty);
+    assert_eq!(inc1, zone_fills(&b));
+    assert_eq!(inc1, initial);
+
+    // 2) Add a net-3 track across TopCopper that splits top_hi (net 1) and
+    //    therefore frees space for top_lo (net 2) via priority cascade, while
+    //    leaving BottomCopper untouched.
+    let split_track = Segment {
+        uuid: Uuid::from_u128(901),
+        start: Point::new(-10.0, 0.0),
+        end: Point::new(10.0, 0.0),
+        width: 2.0,
+        layer: "TopCopper".into(),
+        net: 3,
+        locked: false,
+        attributes: Default::default(),
+        unknown_columns: Default::default(),
+    };
+    b.segments.push(split_track.clone());
+    let mut dirty = PourDirty::default();
+    dirty.add_segment(&split_track);
+    let inc2 = zone_fills_incremental(&b, &inc1, &dirty);
+    let full2 = zone_fills(&b);
+    assert_eq!(inc2, full2);
+    assert_eq!(inc2.of(2), initial.of(2), "BottomCopper pour reused");
+
+    // 3) Add a through-hole via (net 3) hitting both TopCopper and BottomCopper.
+    let via = Via {
+        uuid: Uuid::from_u128(902),
+        position: Point::new(4.0, 4.0),
+        diameter: 1.0,
+        drill: 0.4,
+        net: 3,
+        layers: vec!["TopCopper".into(), "BottomCopper".into()],
+        via_type: signex_types::pcb::ViaType::Through,
+        layer_sizes: None,
+        removed_rings: Vec::new(),
+        locked: false,
+        attributes: Default::default(),
+        unknown_columns: Default::default(),
+    };
+    b.vias.push(via.clone());
+    let mut dirty = PourDirty::default();
+    dirty.add_via(&via);
+    let inc3 = zone_fills_incremental(&b, &inc2, &dirty);
+    let full3 = zone_fills(&b);
+    assert_eq!(inc3, full3);
+}

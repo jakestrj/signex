@@ -107,8 +107,8 @@ pub use item_box::item_box;
 pub use measure::{Span, edge_gap, shape_gap};
 pub use mst::{Edge, euclidean_mst, spanning_forest};
 pub use net_graph::{
-    IslandCheck, NetGraph, NetNode, NodeKind, end_contacts, islands_match, net_graph,
-    net_graph_all_rings, nodes_touch,
+    IslandCheck, NetGraph, NetNode, NodeKind, end_contacts, islands_match,
+    islands_match_with_fills, net_graph, net_graph_all_rings, nodes_touch,
 };
 pub use net_length::{
     item_net, net_copper, net_items, net_members, net_routed_length_mm, nets_of, track_length_mm,
@@ -161,6 +161,6 @@ pub use union_find::UnionFind;
 pub use units::{GeomError, MAX_ABS_NM, NM_PER_MM, PointNm, mm_to_nm, nm_to_mm};
 pub use via_barrel::{net_matched_length_mm, net_via_barrels_mm};
 pub use zone_fill::{
-    Unfilled, ZoneFill, ZoneFills, pour_fill_order, shaped_outline_mm, zone_area, zone_fills,
-    zone_fills_of_nets,
+    PourDirty, Unfilled, ZoneFill, ZoneFills, pour_fill_order, shaped_outline_mm, zone_area,
+    zone_fills, zone_fills_incremental, zone_fills_of_nets, zone_fills_of_nets_on_layers,
 };

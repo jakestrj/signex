@@ -41,11 +41,17 @@ enum Nets {
     Numbered,
     /// Copper of no net.
     NoNet,
+    /// Both numbered and no-net copper, in one pass.
+    All,
 }
 
 impl Nets {
     fn takes(self, net: u32) -> bool {
-        (net != 0) == (self == Nets::Numbered)
+        match self {
+            Nets::Numbered => net != 0,
+            Nets::NoNet => net == 0,
+            Nets::All => true,
+        }
     }
 }
 
@@ -88,6 +94,15 @@ pub fn checked_copper(board: &PcbBoard) -> CheckedCopper {
 /// layers it lists, as the Gerber flashes it.
 pub fn no_net_copper(board: &PcbBoard) -> Vec<CopperItem> {
     let mut items = board_copper(board, Nets::NoNet, &mut Vec::new());
+    items.extend(drawn_copper(board));
+    items
+}
+
+/// Both [`collect_copper`] and [`no_net_copper`] collected in a single pass
+/// over the board (avoids scanning footprints/tracks/vias and building
+/// `footprint_drawn_copper` twice).
+pub fn collect_all_copper(board: &PcbBoard) -> Vec<CopperItem> {
+    let mut items = board_copper(board, Nets::All, &mut Vec::new());
     items.extend(drawn_copper(board));
     items
 }
@@ -147,12 +162,13 @@ fn text_may_reach(text: &BoardText, bounds: &RectNm) -> bool {
     RectNm::around(at, reach, reach).intersects(bounds)
 }
 
-/// The copper layers a pad of the `nets` collection reaches: for no net,
-/// an unplated pad only on the copper layers it lists.
-fn pad_reach(footprint: &Footprint, pad: &Pad, nets: Nets) -> u32 {
-    match (nets, pad.pad_type) {
-        (Nets::NoNet, PadType::NpThru) => layer_mask(pad.layers.iter().map(String::as_str)),
-        _ => pad_layers(footprint, pad),
+/// The copper layers a pad reaches: for no net, an unplated pad only on the
+/// copper layers it lists.
+fn pad_reach(footprint: &Footprint, pad: &Pad, net: u32) -> u32 {
+    if net == 0 && pad.pad_type == PadType::NpThru {
+        layer_mask(pad.layers.iter().map(String::as_str))
+    } else {
+        pad_layers(footprint, pad)
     }
 }
 
@@ -163,8 +179,11 @@ fn board_copper(board: &PcbBoard, nets: Nets, rejected: &mut Vec<Rejected>) -> V
     for footprint in &board.footprints {
         for pad in &footprint.pads {
             let net = pad.net_number();
-            let layers = pad_reach(footprint, pad, nets);
-            if !nets.takes(net) || layers == 0 {
+            if !nets.takes(net) {
+                continue;
+            }
+            let layers = pad_reach(footprint, pad, net);
+            if layers == 0 {
                 continue;
             }
             let item = ItemRef::Pad {
@@ -264,8 +283,11 @@ fn free_copper(
     let frame = free_pad_frame();
     for pad in &board.free.pads {
         let net = pad.net_number();
-        let layers = pad_reach(&frame, pad, nets);
-        if !nets.takes(net) || layers == 0 {
+        if !nets.takes(net) {
+            continue;
+        }
+        let layers = pad_reach(&frame, pad, net);
+        if layers == 0 {
             continue;
         }
         let item = ItemRef::FreePad(pad.uuid);

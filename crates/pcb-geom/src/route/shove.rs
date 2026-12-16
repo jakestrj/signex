@@ -113,7 +113,7 @@ fn push_one(
     pushers: &[Pusher],
     moved: &mut HashMap<usize, Shape>,
 ) -> Option<Vec<usize>> {
-    let item = &world.items[index];
+    let item = &world.items()[index];
     let movable = matches!(item.item, ItemRef::Track(_)) && item.net != 0;
     if moved.contains_key(&index) || !movable {
         return None;
@@ -137,7 +137,7 @@ fn push_one(
                 a: ja,
                 b: jb,
                 radius: jr,
-            } = world.items[joined].shape
+            } = world.items()[joined].shape
             else {
                 return None;
             };
@@ -182,13 +182,13 @@ fn keeps_unmoved_link(world: &RouteWorld, index: usize, joined_ends: &[Vec<usize
     }
     // A joined track turns about its far end: what holds that end stays
     // linked, anything else on it would be left behind.
-    let Shape::Capsule { a: ta, b: tb, .. } = world.items[index].shape else {
+    let Shape::Capsule { a: ta, b: tb, .. } = world.items()[index].shape else {
         return true;
     };
     let mut moving = all.clone();
     moving.push(index);
     all.iter().any(|&joined| {
-        let Shape::Capsule { a, b, .. } = world.items[joined].shape else {
+        let Shape::Capsule { a, b, .. } = world.items()[joined].shape else {
             return true;
         };
         let far: Vec<PointNm> = [a, b].into_iter().filter(|&p| p != ta && p != tb).collect();
@@ -283,7 +283,7 @@ fn shortfall(world: &RouteWorld, pusher: &CopperItem, item: &CopperItem, shape: 
 
 /// Item `index` with `shape` in place of its board copper.
 fn with_shape(world: &RouteWorld, index: usize, shape: Shape) -> CopperItem {
-    let item = &world.items[index];
+    let item = &world.items()[index];
     CopperItem {
         item: item.item,
         net: item.net,

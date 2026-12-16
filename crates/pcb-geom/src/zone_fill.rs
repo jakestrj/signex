@@ -27,11 +27,15 @@ pub use shape::shaped_outline_mm;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-use signex_types::pcb::{PcbBoard, Zone};
+use signex_types::pcb::{Footprint, Pad, PcbBoard, Segment, Via, Zone};
+use signex_types::pcb_arc::TrackArc;
 use uuid::Uuid;
 
-use crate::copper::layer_mask;
-use crate::region::{Polygon, difference, intersection, offset};
+use crate::copper::{layer_mask, pad_layers, via_pieces_full};
+use crate::free::arc_shapes;
+use crate::index::track_shape;
+use crate::rect::RectNm;
+use crate::region::{Polygon, chord_sag, difference, intersection, offset};
 use crate::units::{PointNm, mm_to_nm};
 use obstacles::Obstacles;
 
@@ -127,6 +131,85 @@ impl ZoneFills {
     }
 }
 
+/// Copper regions that changed since a cached [`ZoneFills`] was computed.
+///
+/// Passed to [`zone_fills_incremental`] so pours outside every changed copper
+/// region (and on untouched layers) reuse their cached fill verbatim.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PourDirty {
+    /// Per-item changed copper footprints `(layer_mask, aabb_nm)` covering both
+    /// old and new positions/extents of modified items.
+    pub regions: Vec<(u32, RectNm)>,
+    /// Copper layers where an unbounded or pad/relief change occurred: every
+    /// pour on these layers is recomputed regardless of `regions`.
+    pub full_layers: u32,
+}
+
+impl PourDirty {
+    /// Mark `(layers, bounds)` as dirty copper.
+    pub fn add_region(&mut self, layers: u32, bounds: RectNm) {
+        if layers != 0 {
+            self.regions.push((layers, bounds));
+        }
+    }
+
+    /// Mark every pour on `layers` as dirty.
+    pub fn add_full_layers(&mut self, layers: u32) {
+        self.full_layers |= layers;
+    }
+
+    /// Record a segment's copper footprint as dirty.
+    pub fn add_segment(&mut self, segment: &Segment) {
+        let layers = layer_mask(std::iter::once(segment.layer.as_str()));
+        if layers == 0 {
+            return;
+        }
+        match track_shape(segment) {
+            Ok(shape) => self.add_region(layers, shape.aabb()),
+            Err(_) => self.add_full_layers(layers),
+        }
+    }
+
+    /// Record a via's copper footprint across all layers it spans as dirty.
+    pub fn add_via(&mut self, via: &Via) {
+        match via_pieces_full(via) {
+            Ok(pieces) => {
+                for (layers, shape) in pieces {
+                    self.add_region(layers, shape.aabb());
+                }
+            }
+            Err(_) => self.add_full_layers(u32::MAX),
+        }
+    }
+
+    /// Record a free copper arc's footprint as dirty.
+    pub fn add_arc(&mut self, arc: &TrackArc) {
+        let layers = layer_mask(std::iter::once(arc.layer.as_str()));
+        if layers == 0 {
+            return;
+        }
+        match arc_shapes(arc) {
+            Ok(shapes) => {
+                for shape in shapes {
+                    self.add_region(layers, shape.aabb());
+                }
+            }
+            Err(_) => self.add_full_layers(layers),
+        }
+    }
+
+    /// Record all copper layers a pad touches as full-layer dirty (covers
+    /// both obstacle clearance and thermal relief changes).
+    pub fn add_pad_layers(&mut self, footprint: &Footprint, pad: &Pad) {
+        self.add_full_layers(pad_layers(footprint, pad));
+    }
+
+    /// Whether no copper layer or region is marked dirty.
+    pub fn is_empty(&self) -> bool {
+        self.full_layers == 0 && self.regions.is_empty()
+    }
+}
+
 /// The fill of every pour of `board`. A shelved or unfilled pour, a pour on
 /// no copper layer, or one with an outline, clearance or hatch the geometry
 /// cannot hold, has no fill and clears nothing; [`ZoneFills::unfilled`] says
@@ -136,17 +219,154 @@ pub fn zone_fills(board: &PcbBoard) -> ZoneFills {
     fill_in_order(board, pour_fill_order(board), true)
 }
 
+/// Update `previous` fills for `board` when only copper described by `dirty`
+/// changed (zones, board outline, cutouts, stackup, sketch, setup and graphics
+/// must be unchanged since `previous` was built).
+///
+/// Pours on untouched layers and pours whose clearance-inflated bounding box
+/// misses every dirty region reuse their cached [`ZoneFill`] verbatim. If a
+/// higher-priority pour is recomputed and its fill changes, its bounding box is
+/// propagated to `dirty` on its layer so overlapping lower-priority pours on
+/// that layer are recomputed too. Result is identical to [`zone_fills`].
+pub fn zone_fills_incremental(
+    board: &PcbBoard,
+    previous: &ZoneFills,
+    dirty: &PourDirty,
+) -> ZoneFills {
+    let order = pour_fill_order(board);
+    let mut inside: Option<Option<Vec<Polygon>>> = None;
+    let mut fills: Vec<ZoneFill> = Vec::with_capacity(order.len());
+    let mut unfilled = Vec::new();
+    let mut dynamic_regions = dirty.regions.clone();
+
+    for index in order {
+        let zone = &board.zones[index];
+        if zone.is_unfilled_pour() {
+            unfilled.push((index, zone.uuid, Unfilled::UntilRepour));
+            continue;
+        }
+        let layers = layer_mask(std::iter::once(zone.layer.as_str()));
+        let bounds_and_reach = (layers != 0)
+            .then(|| {
+                let area = zone_area(zone).filter(|a| a.outer.len() >= 3)?;
+                let bounds = area.bounds()?;
+                let clearance = mm_to_nm(zone.pour_clearance_mm(board), "zone.clearance").ok()?;
+                let reach = bounds.inflate(
+                    clearance
+                        .saturating_add(chord_sag(clearance))
+                        .saturating_add(2),
+                );
+                Some((bounds, reach))
+            })
+            .flatten();
+
+        let cached = previous
+            .of(index)
+            .filter(|prev| prev.zone == zone.uuid && prev.net == zone.net && prev.layers == layers);
+
+        if let (Some(prev), Some((_, reach))) = (cached, bounds_and_reach) {
+            let is_dirty = (layers & dirty.full_layers) != 0
+                || dynamic_regions
+                    .iter()
+                    .any(|&(r_layers, r_box)| (r_layers & layers) != 0 && r_box.intersects(&reach));
+            if !is_dirty {
+                fills.push(prev.clone());
+                continue;
+            }
+        }
+
+        let inside_ref = inside.get_or_insert_with(|| board_area(board)).as_deref();
+        match fill_pour(board, index, zone, &fills, inside_ref) {
+            Ok(fill) => {
+                if cached.is_none_or(|prev| prev != &fill)
+                    && let Some((bounds, _)) = bounds_and_reach
+                {
+                    dynamic_regions.push((layers, bounds));
+                }
+                fills.push(fill);
+            }
+            Err(why) => {
+                if cached.is_some()
+                    && let Some((bounds, _)) = bounds_and_reach
+                {
+                    dynamic_regions.push((layers, bounds));
+                }
+                unfilled.push((index, zone.uuid, why));
+            }
+        }
+    }
+
+    fills.sort_by_key(|fill| fill.index);
+    unfilled.sort_by_key(|(index, _, _)| *index);
+    let unresolved_pockets = if fills.is_empty() {
+        Vec::new()
+    } else {
+        crate::pocket_copper::unresolved_pockets(board)
+    };
+    ZoneFills {
+        fills,
+        unfilled,
+        unresolved_pockets,
+    }
+}
+
 /// The fills of the pours of `nets` (#3498), each as [`zone_fills`] gives
-/// it: only the pours up to the last of those nets in the fill order are
-/// filled, since a pour is cut by the pours filled before it. Pockets are
-/// not resolved.
+/// it: on each copper layer that holds a pour of `nets`, only the pours on
+/// that layer up to the last of `nets` in fill order are filled, since a pour
+/// is cut only by earlier pours on the same layer. Pockets are not resolved.
 pub fn zone_fills_of_nets(board: &PcbBoard, nets: &BTreeSet<u32>) -> ZoneFills {
-    let mut order = pour_fill_order(board);
-    let last = order
-        .iter()
-        .rposition(|&index| nets.contains(&board.zones[index].net));
-    order.truncate(last.map_or(0, |at| at + 1));
-    fill_in_order(board, order, false)
+    zone_fills_of_nets_on_layers(board, nets, u32::MAX)
+}
+
+/// [`zone_fills_of_nets`] restricted to copper layers matching `layers`.
+pub fn zone_fills_of_nets_on_layers(
+    board: &PcbBoard,
+    nets: &BTreeSet<u32>,
+    layers: u32,
+) -> ZoneFills {
+    if nets.is_empty() || layers == 0 {
+        return ZoneFills::default();
+    }
+    let order = pour_fill_order(board);
+    // For each copper layer bit present in `layers`, find the last position in
+    // `order` of a pour on that layer belonging to `nets`. Pours on different
+    // layers never clip each other, so layers without a pour of `nets` (and
+    // pours after the last target pour on a layer) can be skipped completely.
+    let mut last_on_layer = [None::<usize>; 32];
+    for (pos, &index) in order.iter().enumerate() {
+        let zone = &board.zones[index];
+        if !nets.contains(&zone.net) {
+            continue;
+        }
+        let mask = layer_mask(std::iter::once(zone.layer.as_str())) & layers;
+        let mut bits = mask;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            last_on_layer[bit] = Some(pos);
+        }
+    }
+    let filtered: Vec<usize> = order
+        .into_iter()
+        .enumerate()
+        .filter(|&(pos, index)| {
+            let mask = layer_mask(std::iter::once(board.zones[index].layer.as_str())) & layers;
+            let mut bits = mask;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if last_on_layer[bit].is_some_and(|last| pos <= last) {
+                    return true;
+                }
+            }
+            false
+        })
+        .map(|(_, index)| index)
+        .collect();
+    if filtered.is_empty() {
+        return ZoneFills::default();
+    }
+    fill_in_order(board, filtered, false)
 }
 
 /// The fills of the pours `order` names, in that order.

@@ -10,10 +10,13 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
+use rstar::{AABB, RTree, RTreeObject};
 use signex_types::corner::{CornerMode, CornerRule};
 
-use super::world::{NewCopper, RouteWorld};
+use super::world::{KeepoutArea, NewCopper, RouteWorld};
+use crate::index::envelope_of;
 use crate::rect::RectNm;
+use crate::shape::Shape;
 use crate::units::PointNm;
 
 /// How a leg is searched.
@@ -29,6 +32,124 @@ pub struct Walk {
     pub step: i64,
     /// Lattice points the search may expand before it gives up.
     pub budget: usize,
+}
+
+/// One obstacle inside a walkaround search window, with its exact clearance
+/// to the routed `(walk.net, walk.layers)` precomputed and baked into its
+/// R-tree envelope (`item_aabb + walk.radius + required`).
+///
+/// This eliminates both per-step rule lookups and false-positive broad-phase
+/// hits when the board has high-voltage clearances (e.g. 3 mm) alongside
+/// dense low-voltage traces (e.g. 0.254 mm).
+struct WalkSlot {
+    index: usize,
+    required: i64,
+    envelope: AABB<[i128; 2]>,
+}
+
+impl RTreeObject for WalkSlot {
+    type Envelope = AABB<[i128; 2]>;
+
+    fn envelope(&self) -> Self::Envelope {
+        self.envelope
+    }
+}
+
+/// Pre-filtered, pre-inflated obstacle view for a single [`walkaround`]
+/// search on one `(walk.net, walk.layers, walk.radius)` inside `window`.
+struct WalkObstacles<'a> {
+    world: &'a RouteWorld<'a>,
+    radius: i64,
+    tree: RTree<WalkSlot>,
+    keepouts: Vec<&'a KeepoutArea>,
+}
+
+impl<'a> WalkObstacles<'a> {
+    fn build(world: &'a RouteWorld<'a>, walk: &Walk, window: RectNm) -> Self {
+        let template = NewCopper::track(
+            PointNm::ORIGIN,
+            PointNm::ORIGIN,
+            walk.radius,
+            walk.net,
+            walk.layers,
+        )
+        .as_item();
+        let reach = world
+            .clearance(&template, &template)
+            .max(world.reach)
+            .max(0);
+        let radius = walk.radius.max(0);
+        let query_box = window.inflate(radius + reach);
+        let query_env = envelope_of(&query_box);
+        let items = world.items();
+        let slots: Vec<WalkSlot> = world
+            .index
+            .tree
+            .locate_in_envelope_intersecting(&query_env)
+            .filter_map(|slot| {
+                if slot.layers & walk.layers == 0 {
+                    return None;
+                }
+                let other_net = world.effective_net(slot.index);
+                if world.is_kin(walk.net, other_net) {
+                    return None;
+                }
+                let other = &items[slot.index];
+                let required = world.clearance_with_net(&template, other, other_net);
+                let inflated = world.aabb(slot.index).inflate(radius + required.max(0));
+                if !inflated.intersects(&window) {
+                    return None;
+                }
+                Some(WalkSlot {
+                    index: slot.index,
+                    required,
+                    envelope: envelope_of(&inflated),
+                })
+            })
+            .collect();
+
+        let keepout_box = window.inflate(radius);
+        let keepouts: Vec<&'a KeepoutArea> = world
+            .index
+            .keepouts
+            .iter()
+            .filter(|k| {
+                k.tracks && k.layers & walk.layers != 0 && k.bounds.intersects(&keepout_box)
+            })
+            .collect();
+
+        Self {
+            world,
+            radius: walk.radius,
+            tree: RTree::bulk_load(slots),
+            keepouts,
+        }
+    }
+
+    #[inline]
+    fn is_clear(&self, a: PointNm, b: PointNm) -> bool {
+        let shape = Shape::Capsule {
+            a,
+            b,
+            radius: self.radius,
+        };
+        if !self.keepouts.is_empty() {
+            let aabb = RectNm::new(a, b).inflate(self.radius);
+            if self
+                .keepouts
+                .iter()
+                .any(|k| k.forbids_track_shape(&shape, &aabb))
+            {
+                return false;
+            }
+        }
+        let seg_env = envelope_of(&RectNm::new(a, b));
+        let items = self.world.items();
+        !self
+            .tree
+            .locate_in_envelope_intersecting(&seg_env)
+            .any(|slot| shape.violates_clearance(&items[slot.index].shape, slot.required))
+    }
 }
 
 /// The corners of the rule's legs from `from` to `to`, `to` included and
@@ -63,7 +184,7 @@ pub fn walkaround(
     to: PointNm,
     walk: &Walk,
 ) -> Option<Vec<PointNm>> {
-    if let Some(path) = direct(world, walk, from, to) {
+    if let Some(path) = direct(walk.rule, from, to, |a, b| is_clear(world, walk, a, b)) {
         return Some(path);
     }
     // An end inside another net's clearance has no way to it: say so
@@ -71,27 +192,34 @@ pub fn walkaround(
     if !is_clear(world, walk, from, from) || !is_clear(world, walk, to, to) {
         return None;
     }
-    let path = lattice_search(world, walk, from, to)?;
+    let step = walk.step.max(1);
+    let span = (to.x - from.x).abs().max((to.y - from.y).abs());
+    let window = RectNm::new(from, to).inflate(span.max(16 * step));
+    let obstacles = WalkObstacles::build(world, walk, window);
+    let path = lattice_search(&obstacles, walk, from, to, window)?;
     let path = merge_straight(path);
     Some(if walk.rule.mode == CornerMode::FreeAngle {
-        pull_taut(world, walk, path)
+        pull_taut(&obstacles, path)
     } else {
         path
     })
 }
 
 /// The rule's legs, then the flipped rule's, when they are clear.
-fn direct(world: &RouteWorld, walk: &Walk, from: PointNm, to: PointNm) -> Option<Vec<PointNm>> {
-    [walk.rule, walk.rule.flipped()]
-        .into_iter()
-        .find_map(|rule| {
-            let corners = rule_legs(rule, from, to)?;
-            let mut path = vec![from];
-            path.extend(corners);
-            path.windows(2)
-                .all(|leg| is_clear(world, walk, leg[0], leg[1]))
-                .then_some(path)
-        })
+fn direct(
+    rule: CornerRule,
+    from: PointNm,
+    to: PointNm,
+    mut clear: impl FnMut(PointNm, PointNm) -> bool,
+) -> Option<Vec<PointNm>> {
+    [rule, rule.flipped()].into_iter().find_map(|rule| {
+        let corners = rule_legs(rule, from, to)?;
+        let mut path = vec![from];
+        path.extend(corners);
+        path.windows(2)
+            .all(|leg| clear(leg[0], leg[1]))
+            .then_some(path)
+    })
 }
 
 fn is_clear(world: &RouteWorld, walk: &Walk, a: PointNm, b: PointNm) -> bool {
@@ -121,10 +249,11 @@ const START: u8 = 8;
 type State = (i64, i64, u8);
 
 fn lattice_search(
-    world: &RouteWorld,
+    obstacles: &WalkObstacles,
     walk: &Walk,
     from: PointNm,
     to: PointNm,
+    window: RectNm,
 ) -> Option<Vec<PointNm>> {
     let step = walk.step.max(1);
     let moves: &[(i64, i64)] = if walk.rule.mode == CornerMode::Ortho90 {
@@ -132,8 +261,6 @@ fn lattice_search(
     } else {
         &MOVES
     };
-    let span = (to.x - from.x).abs().max((to.y - from.y).abs());
-    let window = RectNm::new(from, to).inflate(span.max(16 * step));
     let point = |(i, j): (i64, i64)| PointNm::new(from.x + i * step, from.y + j * step);
     let diagonal = (step as f64 * std::f64::consts::SQRT_2).round() as i64;
     let ortho = walk.rule.mode == CornerMode::Ortho90;
@@ -173,7 +300,7 @@ fn lattice_search(
         nearest = nearest.min(left);
         if state != start
             && try_join
-            && let Some(tail) = direct(world, walk, here, to)
+            && let Some(tail) = direct(walk.rule, here, to, |a, b| obstacles.is_clear(a, b))
             && (!max_45 || joins_45_at_most(MOVES[usize::from(state.2)], here, &tail))
         {
             let mut path: Vec<PointNm> = trace(&parent, state).into_iter().map(point).collect();
@@ -202,7 +329,7 @@ fn lattice_search(
             if best.get(&next).is_some_and(|&held| held <= next_cost) {
                 continue;
             }
-            if !is_clear(world, walk, here, there) {
+            if !obstacles.is_clear(here, there) {
                 continue;
             }
             best.insert(next, next_cost);
@@ -261,13 +388,13 @@ pub(super) fn merge_straight(points: Vec<PointNm>) -> Vec<PointNm> {
 }
 
 /// Each corner joined straight to the farthest later one it reaches clear.
-fn pull_taut(world: &RouteWorld, walk: &Walk, points: Vec<PointNm>) -> Vec<PointNm> {
+fn pull_taut(obstacles: &WalkObstacles, points: Vec<PointNm>) -> Vec<PointNm> {
     let mut out = Vec::with_capacity(points.len());
     let mut i = 0;
     out.extend(points.first().copied());
     while i + 1 < points.len() {
         let mut j = points.len() - 1;
-        while j > i + 1 && !is_clear(world, walk, points[i], points[j]) {
+        while j > i + 1 && !obstacles.is_clear(points[i], points[j]) {
             j -= 1;
         }
         out.push(points[j]);
