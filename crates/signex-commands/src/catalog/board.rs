@@ -340,4 +340,64 @@ pub(super) const BOARD: &[CommandMetadata] = &[
         operands: operands::AUTO_PLACE,
         ..CommandMetadata::DEFAULT
     },
+    CommandMetadata {
+        id: "unroute_net",
+        category: "pcb",
+        label: command_ids::CMD_UNROUTE_NET,
+        menu_label: Some(command_ids::CMD_MENU_UNROUTE_NET),
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_MUTATES,
+        ..CommandMetadata::DEFAULT
+    },
+    CommandMetadata {
+        id: "unroute_connection",
+        category: "pcb",
+        label: command_ids::CMD_UNROUTE_CONNECTION,
+        menu_label: Some(command_ids::CMD_MENU_UNROUTE_CONNECTION),
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_MUTATES,
+        ..CommandMetadata::DEFAULT
+    },
+    CommandMetadata {
+        id: "unroute_component",
+        category: "pcb",
+        label: command_ids::CMD_UNROUTE_COMPONENT,
+        menu_label: Some(command_ids::CMD_MENU_UNROUTE_COMPONENT),
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_MUTATES,
+        ..CommandMetadata::DEFAULT
+    },
+    CommandMetadata {
+        id: "unroute_room",
+        category: "pcb",
+        label: command_ids::CMD_UNROUTE_ROOM,
+        menu_label: Some(command_ids::CMD_MENU_UNROUTE_ROOM),
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_MUTATES,
+        ..CommandMetadata::DEFAULT
+    },
+    CommandMetadata {
+        id: "unroute_selected",
+        category: "pcb",
+        label: command_ids::CMD_UNROUTE_SELECTED,
+        menu_label: Some(command_ids::CMD_MENU_UNROUTE_SELECTED),
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_MUTATES,
+        ..CommandMetadata::DEFAULT
+    },
+    CommandMetadata {
+        id: "unroute_all",
+        category: "pcb",
+        label: command_ids::CMD_UNROUTE_ALL,
+        menu_label: Some(command_ids::CMD_MENU_UNROUTE_ALL),
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_MUTATES,
+        ..CommandMetadata::DEFAULT
+    },
 ];

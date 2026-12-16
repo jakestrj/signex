@@ -302,6 +302,39 @@ pub(super) const NETS: &[CommandMetadata] = &[
         ..CommandMetadata::DEFAULT
     },
     CommandMetadata {
+        id: "clear_board_net_highlight",
+        category: "select",
+        label: command_ids::CMD_CLEAR_BOARD_NET_HIGHLIGHT,
+        menu_label: Some(command_ids::CMD_MENU_CLEAR_BOARD_NET_HIGHLIGHT),
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_ONLY,
+        capability: Some(crate::capability::Capability::Read),
+        ..CommandMetadata::DEFAULT
+    },
+    CommandMetadata {
+        id: "select_connected_copper",
+        category: "select",
+        label: command_ids::CMD_SELECT_CONNECTED_COPPER,
+        menu_label: Some(command_ids::CMD_MENU_SELECT_CONNECTED_COPPER),
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_ONLY,
+        capability: Some(crate::capability::Capability::Read),
+        ..CommandMetadata::DEFAULT
+    },
+    CommandMetadata {
+        id: "select_physical_connection",
+        category: "select",
+        label: command_ids::CMD_SELECT_PHYSICAL_CONNECTION,
+        menu_label: Some(command_ids::CMD_MENU_SELECT_PHYSICAL_CONNECTION),
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_ONLY,
+        capability: Some(crate::capability::Capability::Read),
+        ..CommandMetadata::DEFAULT
+    },
+    CommandMetadata {
         id: "query_board_nets",
         category: "search",
         label: command_ids::CMD_QUERY_BOARD_NETS,

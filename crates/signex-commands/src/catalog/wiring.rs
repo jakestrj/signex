@@ -222,6 +222,36 @@ pub(super) const WIRING: &[CommandMetadata] = &[
         capability: Some(crate::capability::Capability::Read),
         ..CommandMetadata::DEFAULT
     },
+    CommandMetadata {
+        id: "cycle_route_width",
+        category: "pcb",
+        label: command_ids::CMD_CYCLE_ROUTE_WIDTH,
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_ONLY,
+        capability: Some(crate::capability::Capability::Read),
+        ..CommandMetadata::DEFAULT
+    },
+    CommandMetadata {
+        id: "cycle_route_via_style",
+        category: "pcb",
+        label: command_ids::CMD_CYCLE_ROUTE_VIA_STYLE,
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_ONLY,
+        capability: Some(crate::capability::Capability::Read),
+        ..CommandMetadata::DEFAULT
+    },
+    CommandMetadata {
+        id: "cycle_route_gloss",
+        category: "pcb",
+        label: command_ids::CMD_CYCLE_ROUTE_GLOSS,
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_ONLY,
+        capability: Some(crate::capability::Capability::Read),
+        ..CommandMetadata::DEFAULT
+    },
     // #2719: the Interactive Routing options on the named board, answered
     // as JSON; each operand given sets its option first. Changes no board.
     // No default key.

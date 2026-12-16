@@ -1,6 +1,6 @@
 # Every accepted command id, sorted with LC_ALL=C. Checked by
-# scripts/check_catalog_ids.sh (#2447): adding a command adds its line here;
 # removing a line removes a command and needs a maintainer decision.
+# scripts/check_catalog_ids.sh (#2447): adding a command adds its line here;
 add_board_graphic
 add_job_output
 add_module_members
@@ -81,6 +81,7 @@ check_drc
 check_erc
 check_requirements
 clear_all_net_colors
+clear_board_net_highlight
 clear_net_color
 clear_net_highlighting
 close_active_document
@@ -108,7 +109,10 @@ cycle_arc_mode
 cycle_board_3d_lighting
 cycle_board_snapping
 cycle_fast_grid
+cycle_route_gloss
 cycle_route_mode
+cycle_route_via_style
+cycle_route_width
 cycle_selection_mode
 cycle_snap_grid_backward
 cycle_snap_grid_forward
@@ -513,10 +517,12 @@ save_workspace_layout
 search_parts
 select_all
 select_board_net
+select_connected_copper
 select_connection
 select_expand_connection
 select_gerber_object
 select_node_or_connection_item
+select_physical_connection
 send_drawings_backward
 send_drawings_to_back
 send_to_back
@@ -637,11 +643,18 @@ undo
 undo_last_segment
 unfill_selected
 unlock_board_items
+unroute_all
+unroute_component
+unroute_connection
+unroute_net
+unroute_room
+unroute_selected
 unselect_all
 untile_documents
 unwaive_drc_violation
 update_pcb_from_schematic
 variant_bom
+view_board_2d
 view_board_3d
 view_board_3d_angled
 view_board_3d_bottom
