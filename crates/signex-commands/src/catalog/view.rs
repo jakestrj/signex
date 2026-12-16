@@ -273,6 +273,19 @@ pub(super) const VIEW: &[CommandMetadata] = &[
         capability: Some(crate::capability::Capability::Read),
         ..CommandMetadata::DEFAULT
     },
+    // Show the board flat (2D), leaving 3D view or board sketch mode.
+    // `2` on a board in both built-in profiles.
+    CommandMetadata {
+        id: "view_board_2d",
+        category: "view",
+        label: command_ids::CMD_VIEW_BOARD_2D,
+        menu_label: Some(command_ids::CMD_MENU_VIEW_BOARD_2D),
+        group: CommandGroup::Pcb,
+        enable: Enablement::RequiresDocument(DocumentKind::Pcb),
+        flags: CommandFlags::GUI_ONLY,
+        capability: Some(crate::capability::Capability::Read),
+        ..CommandMetadata::DEFAULT
+    },
     // #2390: the board in 3D, or flat again. View state only (no undo
     // step, no dirty mark); `3` on a board in both built-in profiles.
     CommandMetadata {

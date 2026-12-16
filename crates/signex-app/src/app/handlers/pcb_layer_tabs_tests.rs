@@ -540,3 +540,49 @@ fn closing_an_undocked_window_keeps_the_main_windows_tab_menu() {
     let _ = app.update(Message::Window(WindowMsg::SecondaryWindowClosed(window)));
     assert!(app.interaction_state.pcb_layer_tab_menu.is_some());
 }
+
+#[test]
+fn board_view_shortcuts_1_2_3_switch_between_sketch_flat_and_3d() {
+    let (mut app, _path, main) = open();
+    // Starts flat (2D).
+    assert!(app.board_sketch_in_view().is_none());
+    assert!(app.board_3d_in_view().is_none());
+
+    // 1 -> Board Sketch.
+    press(&mut app, main, "1");
+    assert!(app.board_sketch_in_view().is_some());
+    assert!(app.board_3d_in_view().is_none());
+
+    // 2 -> Flat (2D), leaving Board Sketch.
+    press(&mut app, main, "2");
+    assert!(app.board_sketch_in_view().is_none());
+    assert!(app.board_3d_in_view().is_none());
+
+    // 3 -> 3D View.
+    press(&mut app, main, "3");
+    assert!(app.board_sketch_in_view().is_none());
+    assert!(app.board_3d_in_view().is_some());
+
+    // 2 -> Flat (2D), leaving 3D View.
+    press(&mut app, main, "2");
+    assert!(app.board_sketch_in_view().is_none());
+    assert!(app.board_3d_in_view().is_none());
+
+    // 3 -> 3D View, then 1 -> Board Sketch directly (leaving 3D View).
+    press(&mut app, main, "3");
+    assert!(app.board_3d_in_view().is_some());
+    press(&mut app, main, "1");
+    assert!(app.board_sketch_in_view().is_some());
+    assert!(app.board_3d_in_view().is_none());
+
+    // 3 from Board Sketch -> 3D View directly (leaving Board Sketch).
+    press(&mut app, main, "3");
+    assert!(app.board_sketch_in_view().is_none());
+    assert!(app.board_3d_in_view().is_some());
+
+    // 2 while flat stays flat.
+    press(&mut app, main, "2");
+    press(&mut app, main, "2");
+    assert!(app.board_sketch_in_view().is_none());
+    assert!(app.board_3d_in_view().is_none());
+}

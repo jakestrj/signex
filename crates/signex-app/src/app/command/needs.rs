@@ -716,6 +716,7 @@ pub(crate) fn needs(command: &AppCommandId) -> Option<Needs> {
         | "toggle_origin_marker"
         | "select_board_net"
         | "highlight_board_net"
+        | "view_board_2d"
         | "view_board_3d"
         // Mockup row 175: the 3D view's Flip (its F is live in the 3D view
         // only, through the `board_3d` shortcut context).

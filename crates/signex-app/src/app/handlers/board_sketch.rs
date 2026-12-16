@@ -378,6 +378,7 @@ impl Signex {
             return;
         };
         let session = BoardSketchSession::open(&path, board);
+        self.interaction_state.board_3d = None;
         self.interaction_state.board_sketch = Some(session);
         self.sync_board_sketch_fab();
         self.sync_board_sketch_origin();
@@ -391,6 +392,33 @@ impl Signex {
             crate::diagnostics::log_info(
                 t!(self.ui_state.i18n, ids::BOARD_SKETCH_ENTERED).into_string(),
             );
+        }
+    }
+
+    /// Show the board flat (2D): leave 3D view and leave board sketch mode
+    /// (committing any sketch changes, or keeping editing if a discard
+    /// confirmation is open).
+    pub(crate) fn enter_board_2d(&mut self) {
+        let mut changed = false;
+        if self.board_3d_in_view().is_some() {
+            self.interaction_state.board_3d = None;
+            changed = true;
+        }
+        if self.board_sketch_in_view().is_some() {
+            if self
+                .board_sketch_in_view()
+                .is_some_and(|s| s.editor.gui.state.sketch_exit.confirming_discard)
+            {
+                if let Some(session) = self.interaction_state.board_sketch.as_mut() {
+                    session.editor.gui.state.sketch_exit.confirming_discard = false;
+                }
+            } else {
+                self.leave_board_sketch();
+            }
+            changed = true;
+        }
+        if changed {
+            self.refresh_panel_ctx();
         }
     }
 

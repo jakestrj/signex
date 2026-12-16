@@ -186,10 +186,11 @@ context = "global"
 
 # The board view (PCB tabs only): `+` steps to the next layer of the board,
 # `*` to the next signal layer,
-# `-` to the previous layer; Shift+S turns single-layer mode on or off; `3`
+# `-` to the previous layer; Shift+S turns single-layer mode on or off; `1`
+# enters or leaves the board sketch, `2` shows the board flat (2D), and `3`
 # shows the board in 3D or flat again. A
-# shifted `+` or `*` is its own stroke on a US layout. #2406: `1` enters or
-# leaves the board sketch, `L` flips the selection or the part on the cursor
+# shifted `+` or `*` is its own stroke on a US layout. #2406: `L` flips the
+# selection or the part on the cursor
 # to the other side, `C` shows or hides the ratsnest, `F` changes the
 # footprint, `K` draws a keepout, `F7` runs the design rule check and
 # `Ctrl+M` measures. `Shift+O` sets the board origin (Edit ▸ Origin ▸ Set,
@@ -214,6 +215,7 @@ context = "pcb"
 "Shift+*" = "next_signal_layer"
 "-" = "prev_layer"
 "1" = "board_sketch"
+"2" = "view_board_2d"
 "3" = "view_board_3d"
 "C" = "toggle_ratsnest"
 "Ctrl+M" = "measure_distance"

@@ -46,6 +46,10 @@ impl Signex {
                 })
             }
             PcbMsg::ViewSave(msg) => self.dispatch_board_view_save_message(msg),
+            PcbMsg::View2dRequested => {
+                self.enter_board_2d();
+                Task::none()
+            }
             PcbMsg::Board3d(event) => self.handle_board_3d(event),
             PcbMsg::Sketch(event) => self.handle_board_sketch(event),
             PcbMsg::Reannotate(msg) => self.dispatch_board_reannotate_message(msg),

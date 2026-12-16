@@ -176,6 +176,7 @@ order the all-`Ctrl` spelling had (redo still shows `Ctrl+Y`, Place Wire `P W`,
 the command palette `Ctrl+Shift+P`). `mod_content_tests.rs` pins those hints.
 
 On a board (the `pcb` context, #2406) both profiles bind `1` Board Sketch,
+`2` 2D View (flat board), `3` 3D View,
 `L` Flip Selection (the selection, or the part on the cursor), `F` Change
 Footprint and `Q` the unit toggle; the chord profile adds `N` Toggle
 Ratsnest, `P K` Keepout and `T D` Run DRC, Classic `C` Toggle Ratsnest, `K`

@@ -63,6 +63,8 @@ pub enum PcbMsg {
     /// The board views' save loop (#2480): a quiet period ran out or a
     /// write finished.
     ViewSave(crate::board_view_prefs::BoardViewSaveMsg),
+    /// Show the main window's board flat (2D), leaving 3D view or board sketch.
+    View2dRequested,
     /// The board 3D view of the main window (#2390).
     Board3d(Board3dMsg),
     /// Board sketch mode of the main window's board (#2234).

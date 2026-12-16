@@ -640,6 +640,7 @@ untile_documents	Tiled	14233587d4d8c6b6
 unwaive_drc_violation	-	4e7c417219dca1bf
 update_pcb_from_schematic	PcbSync	f376c8a55ce521dd
 variant_bom	-	f2929686b07ef725
+view_board_2d	Pcb	119d310e454dd5e4
 view_board_3d	Pcb	119d310e454dd5e4
 view_board_3d_angled	Board3dView	67f23fb7bfc76e84
 view_board_3d_bottom	Board3dView	67f23fb7bfc76e84

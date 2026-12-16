@@ -684,6 +684,7 @@ const MENU_SESSION: &[&str] = &[
     "unselect_all",
     "untile_documents",
     "update_pcb_from_schematic",
+    "view_board_2d",
     "view_board_3d",
     "view_board_3d_angled",
     "view_board_3d_bottom",

@@ -3205,6 +3205,11 @@
     "category": "design"
   },
   {
+    "id": "view_board_2d",
+    "group": "Pcb",
+    "category": "view"
+  },
+  {
     "id": "view_board_3d",
     "group": "Pcb",
     "category": "view"

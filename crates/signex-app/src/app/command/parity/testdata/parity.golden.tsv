@@ -2323,6 +2323,10 @@ update_pcb_from_schematic	refusal_needs	PcbSync	gui	active document,window	routi
 update_pcb_from_schematic	headless_without_operands	run_operands	core	active document	handler
 variant_bom	query	run_query	core	origin	handler
 variant_bom	headless_missing_operand	needs `document`	core	none	routing
+view_board_2d	bridge	Pcb(View2dRequested)	gui	active document	gate
+view_board_2d	in_window_rewrite	document_window	gui	window	routing
+view_board_2d	refusal_needs	Pcb	gui	active document	routing
+view_board_2d	headless_refusal	headless_refusal	gui	none	routing
 view_board_3d	bridge	Pcb(Board3d(Toggled))	gui	active document	gate
 view_board_3d	in_window_rewrite	document_window	gui	window	routing
 view_board_3d	refusal_needs	Pcb	gui	active document	routing

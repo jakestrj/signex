@@ -518,6 +518,7 @@ pub(super) fn resolve(command: &AppCommandId, args: &CommandArgs) -> Option<Mess
         "toggle_ratsnest" => pcb_view(PcbViewMsg::RatsnestVisibilityToggled),
         "toggle_origin_marker" => pcb_view(PcbViewMsg::OriginMarkerVisibilityToggled),
         "board_sketch" => Message::Pcb(PcbMsg::Sketch(crate::app::BoardSketchMsg::ModeToggled)),
+        "view_board_2d" => Message::Pcb(PcbMsg::View2dRequested),
         "view_board_3d" => Message::Pcb(PcbMsg::Board3d(crate::app::Board3dMsg::Toggled)),
         // Mockup row 175: the 3D view toolbar's Flip, lighting and screenshot
         // buttons; each does nothing while the board is flat.

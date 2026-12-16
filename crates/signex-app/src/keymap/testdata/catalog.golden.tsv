@@ -513,6 +513,7 @@ measure_distance	view	Measure distance	-	General	-	-	Always	gui_only	-	read
 measure_board	search	Measure on a board	-	PCB	-	-	Always	-	document:document,start:point/mm?,end:point/mm?,ids:targets?	read
 reset_local_coordinates	view	Reset local coordinates	-	General	-	-	Always	gui_only	-	read
 cycle_unit	view	Cycle display unit	-	General	-	-	Always	gui_only	-	read
+view_board_2d	view	Show the board flat (2D view)	2D View	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
 view_board_3d	view	Show the board in 3D, or flat again	3D View	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
 flip_board_view	view	View the board from below, or from above again	Flip Board View	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
 flip_board_3d	view	Turn the board over in the 3D view	-	PCB	-	-	RequiresDocument(Pcb)	gui_only	-	read
