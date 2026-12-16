@@ -4,6 +4,8 @@
 //! This module was written without reference to GPL-licensed software.
 //! Sources: IPC-2612-1, IEEE 315, IEC 60617, wgpu/WGSL public docs.
 
+use std::collections::HashMap;
+
 use crate::primitive::polygon::GpuPolygon;
 use crate::shader;
 
@@ -73,6 +75,138 @@ impl PolygonVertex {
 /// `pub(crate)` (rather than private) so `scene::scenario_tests`'s full-board
 /// scenario can exercise this exact CPU-side vertex generation instead of
 /// re-deriving the vertex-count formula independently.
+/// Minimum outer vertex count for a hole-free polygon to be cached across
+/// uploads. Polygons with holes are always cached.
+const CACHE_MIN_VERTICES: usize = 16;
+
+/// Soft cap on cached complex polygon triangulations per [`PolygonPipeline`].
+const MAX_CACHED_FILLS: usize = 256;
+
+struct CachedFill {
+    vertices: Vec<[f32; 2]>,
+    holes: Vec<Vec<[f32; 2]>>,
+    /// Flattened triangle corner positions (`3 * num_triangles`).
+    tri_positions: Vec<[f32; 2]>,
+    last_used: u64,
+}
+
+/// Geometry-keyed cache of complex polygon fill triangulations across GPU
+/// uploads. Keyed only on `(vertices, holes)` (bit-exact `f32` bits), NOT on
+/// `fill_color`, so `net_focus` dimming, highlight changes, layer dimming, and
+/// edits that leave inner pours unchanged skip `ear_clip_with_holes` completely.
+#[derive(Default)]
+struct FillTriangulationCache {
+    buckets: HashMap<u64, Vec<CachedFill>>,
+    entry_count: usize,
+    generation: u64,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl FillTriangulationCache {
+    fn begin_upload(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn finish_upload(&mut self) {
+        if self.entry_count <= MAX_CACHED_FILLS {
+            return;
+        }
+        // First drop entries unused in the last 2 uploads; if still above cap,
+        // keep only entries from the current upload.
+        let cutoff = self.generation.saturating_sub(2);
+        self.retain_since(cutoff);
+        if self.entry_count > MAX_CACHED_FILLS {
+            self.retain_since(self.generation);
+        }
+    }
+
+    fn retain_since(&mut self, min_gen: u64) {
+        let mut count = 0usize;
+        self.buckets.retain(|_, entries| {
+            entries.retain(|e| e.last_used >= min_gen);
+            count += entries.len();
+            !entries.is_empty()
+        });
+        self.entry_count = count;
+    }
+
+    fn append_fill(&mut self, vertices: &mut Vec<PolygonVertex>, polygon: &GpuPolygon) {
+        let has_holes = polygon.holes.iter().any(|hole| hole.len() >= 3);
+        if !has_holes && polygon.vertices.len() <= CACHE_MIN_VERTICES {
+            append_fill(vertices, polygon);
+            return;
+        }
+        let key = hash_polygon_geometry(&polygon.vertices, &polygon.holes);
+        let generation = self.generation;
+        let bucket = self.buckets.entry(key).or_default();
+        if let Some(entry) = bucket.iter_mut().find(|e| {
+            ring_bits_eq(&e.vertices, &polygon.vertices) && holes_bits_eq(&e.holes, &polygon.holes)
+        }) {
+            entry.last_used = generation;
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
+            vertices.reserve(entry.tri_positions.len());
+            for &pos in &entry.tri_positions {
+                vertices.push(PolygonVertex::fill(pos, polygon.fill_color));
+            }
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.misses += 1;
+        }
+        let start = vertices.len();
+        append_fill(vertices, polygon);
+        let tri_positions: Vec<[f32; 2]> = vertices[start..].iter().map(|v| v.position).collect();
+        bucket.push(CachedFill {
+            vertices: polygon.vertices.clone(),
+            holes: polygon.holes.clone(),
+            tri_positions,
+            last_used: generation,
+        });
+        self.entry_count += 1;
+    }
+}
+
+fn fnv1a_u64(hash: &mut u64, value: u64) {
+    *hash ^= value;
+    *hash = hash.wrapping_mul(0x100000001b3);
+}
+
+fn hash_ring(hash: &mut u64, ring: &[[f32; 2]]) {
+    fnv1a_u64(hash, ring.len() as u64);
+    for &[x, y] in ring {
+        let packed = (u64::from(x.to_bits()) << 32) | u64::from(y.to_bits());
+        fnv1a_u64(hash, packed);
+    }
+}
+
+fn hash_polygon_geometry(vertices: &[[f32; 2]], holes: &[Vec<[f32; 2]>]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    hash_ring(&mut hash, vertices);
+    fnv1a_u64(&mut hash, holes.len() as u64);
+    for hole in holes {
+        hash_ring(&mut hash, hole);
+    }
+    hash
+}
+
+fn ring_bits_eq(a: &[[f32; 2]], b: &[[f32; 2]]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(p, q)| p[0].to_bits() == q[0].to_bits() && p[1].to_bits() == q[1].to_bits())
+}
+
+fn holes_bits_eq(a: &[Vec<[f32; 2]>], b: &[Vec<[f32; 2]>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(ha, hb)| ring_bits_eq(ha, hb))
+}
+
 pub(crate) fn triangulate_polygons(polygons: &[GpuPolygon]) -> Vec<PolygonVertex> {
     let mut vertices = Vec::new();
 
@@ -86,6 +220,25 @@ pub(crate) fn triangulate_polygons(polygons: &[GpuPolygon]) -> Vec<PolygonVertex
         append_stroke(&mut vertices, polygon);
     }
 
+    vertices
+}
+
+fn triangulate_polygons_cached(
+    polygons: &[GpuPolygon],
+    cache: &mut FillTriangulationCache,
+) -> Vec<PolygonVertex> {
+    cache.begin_upload();
+    let mut vertices = Vec::new();
+
+    for polygon in polygons {
+        if polygon.vertices.len() < 3 {
+            continue;
+        }
+        cache.append_fill(&mut vertices, polygon);
+        append_stroke(&mut vertices, polygon);
+    }
+
+    cache.finish_upload();
     vertices
 }
 
@@ -355,6 +508,7 @@ pub struct PolygonPipeline {
     overlay_vertex_buffer: wgpu::Buffer,
     overlay_vertex_capacity: usize,
     overlay_vertex_count: u32,
+    fill_cache: FillTriangulationCache,
 }
 
 impl PolygonPipeline {
@@ -496,11 +650,12 @@ impl PolygonPipeline {
             overlay_vertex_buffer,
             overlay_vertex_capacity: vertex_capacity,
             overlay_vertex_count: 0,
+            fill_cache: FillTriangulationCache::default(),
         }
     }
 
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, polygons: &[GpuPolygon]) {
-        let vertices = triangulate_polygons(polygons);
+        let vertices = triangulate_polygons_cached(polygons, &mut self.fill_cache);
         Self::upload_into(
             device,
             queue,
@@ -1007,5 +1162,50 @@ mod tests {
                 .all(|v| v.is_finite());
             assert!(finite, "a stroke vertex went non-finite: {vertex:?}");
         }
+    }
+
+    #[test]
+    fn fill_triangulation_cache_hits_on_recolour_and_matches_uncached_bit_for_bit() {
+        use super::{FillTriangulationCache, triangulate_polygons_cached};
+
+        let holed = GpuPolygon {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            holes: vec![vec![[3.0, 3.0], [7.0, 3.0], [7.0, 7.0], [3.0, 7.0]]],
+            fill_color: [0.8, 0.2, 0.1, 0.5],
+            stroke_color: Some([1.0, 0.0, 0.0, 1.0]),
+            stroke_width: 0.06,
+        };
+        let mut cache = FillTriangulationCache::default();
+
+        let first = triangulate_polygons_cached(std::slice::from_ref(&holed), &mut cache);
+        assert_eq!(cache.misses, 1);
+        assert_eq!(cache.hits, 0);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&first),
+            bytemuck::cast_slice::<_, u8>(&triangulate_polygons(std::slice::from_ref(&holed)))
+        );
+
+        // Recolour (e.g. net_focus dim toggled off on Esc): must hit cache and
+        // emit the new colour with identical geometry.
+        let mut recoloured = holed.clone();
+        recoloured.fill_color = [0.2, 0.7, 0.9, 0.9];
+        let second = triangulate_polygons_cached(std::slice::from_ref(&recoloured), &mut cache);
+        assert_eq!(cache.misses, 1);
+        assert_eq!(cache.hits, 1);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&second),
+            bytemuck::cast_slice::<_, u8>(&triangulate_polygons(std::slice::from_ref(&recoloured)))
+        );
+
+        // Geometry change (hole moved): must miss cache and match uncached.
+        let mut moved = recoloured;
+        moved.holes[0][0][0] = 3.5;
+        let third = triangulate_polygons_cached(std::slice::from_ref(&moved), &mut cache);
+        assert_eq!(cache.misses, 2);
+        assert_eq!(cache.hits, 1);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&third),
+            bytemuck::cast_slice::<_, u8>(&triangulate_polygons(std::slice::from_ref(&moved)))
+        );
     }
 }
