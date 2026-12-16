@@ -329,7 +329,12 @@ impl Signex {
 
     /// Forget the shape or route being drawn; the tool stays armed.
     fn drop_board_shape(&mut self) {
+        let mut had_shape = false;
         if let Some(session) = self.own_board_tool_mut() {
+            had_shape = !session.points.is_empty()
+                || session.route.is_some()
+                || session.router.is_some()
+                || session.anchor_via_point.is_some();
             session.points.clear();
             session.route = None;
             session.router = None;
@@ -338,7 +343,9 @@ impl Signex {
         // The route ended: its overrides go with it (#3497).
         self.interaction_state.route_page.end_route();
         self.sync_route_ratsnest();
-        self.refresh_pcb_highlight();
+        if had_shape {
+            self.refresh_pcb_highlight();
+        }
     }
 
     /// The active layer of the board in view, when it is copper: where a

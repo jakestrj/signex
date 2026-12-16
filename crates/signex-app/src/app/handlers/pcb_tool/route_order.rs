@@ -132,8 +132,12 @@ impl Signex {
             let laid: BTreeMap<Uuid, CornerMode> = (made.draft.tracks.iter())
                 .map(|t| (t.uuid, order.corner.mode))
                 .collect();
+            let revision = self.board_revision(path);
+            let fills_key = (path.to_path_buf(), revision);
+            let board_fills = self.interaction_state.pcb_ratsnest.fills_for(&fills_key);
             let inputs = GlossInputs {
                 board,
+                board_fills,
                 rules: &rules,
                 classes: &classes,
                 efforts: if glosses(order.tool) {
@@ -327,6 +331,7 @@ fn plan_single(
         joined_lines: Vec::new(),
         gloss: Default::default(),
         anchor_via: None,
+        world_cache: None,
     };
     let mut joined = Vec::new();
     let mut anchor = start;

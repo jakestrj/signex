@@ -17,8 +17,11 @@ mod pair_tracks;
 mod stop;
 mod tune;
 
+use std::sync::Arc;
+
 use pcb_geom::route::{
-    ClearanceRule, NewCopper, NewKind, Pushed, RouteWorld, Walk, rule_legs, shove, walkaround,
+    ClearanceRule, NewCopper, NewKind, Pushed, RouteIndex, RouteWorld, Walk, rule_legs, shove,
+    walkaround,
 };
 use pcb_geom::{ItemRef, PointNm, layer_bit, mm_to_nm, via_layers, via_shape};
 use signex_types::corner::CornerRule;
@@ -40,7 +43,8 @@ pub use ends::{
     reaches_pad_of, start_on_copper, via_fits, via_pad_end,
 };
 pub use gloss::{
-    GlossAsk, GlossEffort, GlossSkip, RouteGloss, checked_gloss, gloss_limits, gloss_skip,
+    GlossAsk, GlossEffort, GlossSkip, RouteGloss, checked_gloss, checked_gloss_with_fills,
+    gloss_limits, gloss_skip,
 };
 pub use loops::{LoopRemoval, LoopWork, loop_removal, loop_removal_counted};
 pub use pair::{
@@ -298,11 +302,36 @@ pub struct LegRequest {
     pub via: Option<Via>,
 }
 
+/// Build a rule-independent [`RouteIndex`] for `board` with `draft` applied.
+/// When `draft` is empty, indexes `board` directly without cloning it.
+pub fn route_index_for(board: &PcbBoard, draft: &RouteDraft) -> Arc<RouteIndex> {
+    if draft.is_empty() && draft.glossed_away.is_empty() {
+        Arc::new(RouteIndex::build(board))
+    } else {
+        Arc::new(RouteIndex::build(&draft.applied_to(board)))
+    }
+}
+
 /// Route `leg` against `board` with `draft` applied. `ids` names each new
 /// track.
 pub fn route_leg(
     board: &PcbBoard,
     draft: &RouteDraft,
+    leg: LegRequest,
+    rules: &RouteRules,
+    ids: impl FnMut() -> Uuid,
+) -> Result<RoutedLeg, RouteRefusal> {
+    let index = route_index_for(board, draft);
+    route_leg_with_index(board, draft, &index, leg, rules, ids)
+}
+
+/// [`route_leg`] reusing a prebuilt [`RouteIndex`] (from [`route_index_for`])
+/// for `(board, draft)`, avoiding cloning `PcbBoard` and rebuilding the R-tree
+/// on every pointer move.
+pub fn route_leg_with_index(
+    board: &PcbBoard,
+    draft: &RouteDraft,
+    index: &Arc<RouteIndex>,
     leg: LegRequest,
     rules: &RouteRules,
     mut ids: impl FnMut() -> Uuid,
@@ -313,10 +342,10 @@ pub fn route_leg(
         style,
         via,
     } = leg;
-    let leg_ends = [(from, style.net), (to, style.net)];
-    let working = ends::with_joined_ends(draft.applied_to(board), leg_ends);
-    let world = RouteWorld::with_reach(&working, rules.clearance, rules.reach);
     let (a, b) = (nm(from)?, nm(to)?);
+    let overrides = index.joined_no_net_pads([(a, style.net), (b, style.net)]);
+    let world = RouteWorld::from_index(Arc::clone(index), rules.clearance, rules.reach)
+        .with_net_overrides(overrides);
     let width =
         mm_to_nm(style.width_mm, "track width").map_err(|_| RouteRefusal::Unrepresentable)?;
     let through = rules.mode == RouteMode::IgnoreObstacles;
@@ -390,7 +419,14 @@ pub fn route_leg(
     let mut covers: Vec<Segment> = Vec::new();
     for track in routed {
         let pieces = {
-            let left = cover::uncovered(track, working.segments.iter().chain(&tracks), &mut ids);
+            let effective = board
+                .segments
+                .iter()
+                .filter(|s| !draft.glossed_away.contains(&s.uuid))
+                .map(|s| draft.shoved.iter().find(|m| m.uuid == s.uuid).unwrap_or(s))
+                .chain(&draft.tracks)
+                .chain(&tracks);
+            let left = cover::uncovered(track, effective, &mut ids);
             cover::hold_board_covers(&mut covers, board, &left.covers);
             left.pieces
         };
@@ -398,7 +434,7 @@ pub fn route_leg(
     }
     let shoved: Vec<Segment> = pushed
         .into_iter()
-        .filter_map(|p| moved_track(&working, p))
+        .filter_map(|p| moved_track(board, draft, p))
         .collect();
     let shoved_from = shoved
         .iter()
@@ -445,12 +481,21 @@ pub fn draft_fits(
     if draft.through_obstacles {
         return Ok(());
     }
-    let track_ends = draft
-        .tracks
-        .iter()
-        .flat_map(|t| [(t.start, t.net), (t.end, t.net)]);
-    let working = ends::with_joined_ends(draft.applied_to(board), track_ends);
-    let world = RouteWorld::with_reach(&working, clearance, reach);
+    let index = route_index_for(board, draft);
+    let track_ends = draft.tracks.iter().flat_map(|t| {
+        [
+            PointNm::from_mm(t.start, "route point")
+                .ok()
+                .map(|p| (p, t.net)),
+            PointNm::from_mm(t.end, "route point")
+                .ok()
+                .map(|p| (p, t.net)),
+        ]
+        .into_iter()
+        .flatten()
+    });
+    let overrides = index.joined_no_net_pads(track_ends);
+    let world = RouteWorld::from_index(index, clearance, reach).with_net_overrides(overrides);
     let crowded = draft
         .tracks
         .iter()
@@ -495,8 +540,12 @@ fn pushed_way(
 
 /// A pushed track at its new ends; an end that did not move keeps the
 /// value it had.
-fn moved_track(board: &PcbBoard, pushed: Pushed) -> Option<Segment> {
-    let track = board.segments.iter().find(|s| s.uuid == pushed.track)?;
+fn moved_track(board: &PcbBoard, draft: &RouteDraft, pushed: Pushed) -> Option<Segment> {
+    let track = draft
+        .shoved
+        .iter()
+        .find(|s| s.uuid == pushed.track)
+        .or_else(|| board.segments.iter().find(|s| s.uuid == pushed.track))?;
     let keep = |was: Point, now: PointNm| {
         if PointNm::from_mm(was, "track end").ok() == Some(now) {
             was

@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use pcb_geom::{ConnectionCounts, PointNm, RatLine, RouteRats, ZoneFills};
+use pcb_geom::{ConnectionCounts, PointNm, PourDirty, RatLine, RouteRats, ZoneFills};
 use signex_renderer::pcb::PcbSnapshot;
 use signex_types::pcb::PcbBoard;
 use uuid::Uuid;
@@ -45,9 +45,35 @@ pub struct PcbRatsnest {
     /// Per board, the pockets Messages was already told take the copper
     /// of every layer (#3206), so it is told once per pocket.
     told_pockets: BTreeMap<PathBuf, BTreeSet<Uuid>>,
+    /// Incremental dirty copper regions queued for a revision transition
+    /// `(path, from_revision, to_revision, dirty)` so [`Self::refresh`] can
+    /// recompute only affected pours instead of every pour on the board.
+    pending_dirty: Option<(PathBuf, u64, u64, PourDirty)>,
 }
 
 impl PcbRatsnest {
+    /// Record dirty copper regions for the revision step `from -> to` on `path`.
+    /// Adjacent steps on the same board coalesce; non-adjacent steps drop the
+    /// hint so the next [`Self::refresh`] falls back to a full repour.
+    pub(crate) fn note_pour_dirty(&mut self, path: &Path, from: u64, to: u64, dirty: PourDirty) {
+        match &mut self.pending_dirty {
+            Some((prev_path, _, prev_to, prev_dirty)) if prev_path == path && *prev_to == from => {
+                prev_dirty.full_layers |= dirty.full_layers;
+                prev_dirty.regions.extend(dirty.regions);
+                *prev_to = to;
+            }
+            _ => {
+                self.pending_dirty = Some((path.to_path_buf(), from, to, dirty));
+            }
+        }
+    }
+
+    /// Drop any pending incremental pour hint so the next [`Self::refresh`]
+    /// performs a full repour.
+    pub(crate) fn clear_pour_dirty(&mut self) {
+        self.pending_dirty = None;
+    }
+
     /// Recompute the pour fills and the lines unless `key` is the board they
     /// were computed for. A `None` key (a board with no revision) always
     /// recomputes. The one place a board's fills are refreshed, and with
@@ -56,7 +82,19 @@ impl PcbRatsnest {
         if key.is_some() && key == self.key {
             return;
         }
-        self.fills = pcb_geom::zone_fills(board);
+        let dirty = self
+            .pending_dirty
+            .take()
+            .and_then(|(path, from, to, dirty)| {
+                let (cur_path, cur_rev) = self.key.as_ref()?;
+                let (next_path, next_rev) = key.as_ref()?;
+                (path == *cur_path && path == *next_path && from == *cur_rev && to == *next_rev)
+                    .then_some(dirty)
+            });
+        self.fills = match dirty {
+            Some(dirty) => pcb_geom::zone_fills_incremental(board, &self.fills, &dirty),
+            None => pcb_geom::zone_fills(board),
+        };
         self.lines = pcb_geom::ratsnest_with_fills(board, &self.fills);
         if let Some((path, revision)) = &key {
             let counts = pcb_geom::connection_counts(board, &self.lines);
@@ -107,6 +145,7 @@ impl PcbRatsnest {
     /// refresh computes them again (Repour, #2216).
     pub(crate) fn invalidate(&mut self) {
         self.key = None;
+        self.pending_dirty = None;
     }
 
     /// How many nets of `board` have their ratsnest hidden.

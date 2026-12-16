@@ -16,9 +16,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use pcb_geom::CopperItem;
+use pcb_geom::{CopperItem, ZoneFills};
 use signex_drc::DrcRules;
-use signex_engine::pcb::route::{GlossAsk, RouteDraft, RouteGloss, RoutedLeg, checked_gloss};
+use signex_engine::pcb::route::{
+    GlossAsk, RouteDraft, RouteGloss, RoutedLeg, checked_gloss_with_fills,
+};
 use signex_i18n::{ids, t};
 use signex_types::corner::CornerMode;
 use signex_types::net_class::NetClass;
@@ -41,11 +43,14 @@ pub struct RouteGlossState {
     pub cache: Option<GlossCache>,
 }
 
-/// The glossed draft of the last click and the board revision it was made
-/// on. `drawn` is `None` when that gloss cut nothing.
+/// The glossed draft of the last click and the inputs it was made on.
+/// `drawn` is `None` when that gloss cut nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlossCache {
     pub revision: u64,
+    pub efforts: RouteGloss,
+    pub draft: RouteDraft,
+    pub classes: Vec<NetClass>,
     pub drawn: Option<RouteDraft>,
 }
 
@@ -75,6 +80,7 @@ pub(super) fn glosses(tool: BoardPlaceTool) -> bool {
 /// What a gloss reads besides the draft.
 pub(super) struct GlossInputs<'a> {
     pub board: &'a PcbBoard,
+    pub board_fills: Option<&'a ZoneFills>,
     pub rules: &'a DrcRules,
     pub classes: &'a [NetClass],
     pub efforts: RouteGloss,
@@ -108,12 +114,13 @@ pub(super) fn checked_route_gloss(inputs: &GlossInputs, draft: &RouteDraft) -> O
         classes: inputs.classes,
         excluded: &excluded,
     };
-    checked_gloss(
+    checked_gloss_with_fills(
         inputs.board,
         draft,
         &ask,
         &clearance,
         rules.widest_clearance(),
+        inputs.board_fills,
     )
 }
 
@@ -175,11 +182,16 @@ impl Signex {
                 return Some(None);
             }
             let engine = self.document_state.board_engine(&session.path)?;
+            let revision = engine.revision();
             let board = engine.board();
+            let fills_key = (session.path.clone(), revision);
+            let board_fills = self.interaction_state.pcb_ratsnest.fills_for(&fills_key);
+            let classes = self.board_net_classes(&session.path);
             let inputs = GlossInputs {
                 board,
+                board_fills,
                 rules: &router.rules,
-                classes: self.board_net_classes(&session.path),
+                classes,
                 efforts,
                 frozen: router.gloss.frozen.unwrap_or_default(),
                 laid: &router.gloss.laid,
@@ -187,7 +199,10 @@ impl Signex {
             };
             let drawn = checked_route_gloss(&inputs, &router.draft);
             Some(Some(GlossCache {
-                revision: engine.revision(),
+                revision,
+                efforts,
+                draft: router.draft.clone(),
+                classes: classes.to_vec(),
                 drawn,
             }))
         })();
@@ -206,8 +221,23 @@ impl Signex {
             return;
         };
         if let Some(router) = self.own_router_mut() {
-            let drawn = router.gloss.cache.take().and_then(|cache| cache.drawn);
-            router.gloss.cache = Some(GlossCache { revision, drawn });
+            let prev = router.gloss.cache.take();
+            let (efforts, draft, classes, drawn) = match prev {
+                Some(cache) => (cache.efforts, cache.draft, cache.classes, cache.drawn),
+                None => (
+                    RouteGloss::default(),
+                    router.draft.clone(),
+                    Vec::new(),
+                    None,
+                ),
+            };
+            router.gloss.cache = Some(GlossCache {
+                revision,
+                efforts,
+                draft,
+                classes,
+                drawn,
+            });
         }
     }
 
@@ -246,8 +276,9 @@ impl Signex {
         cached.is_some_and(|cache| cache.drawn.is_some() || off)
     }
 
-    /// The glossed draft a clicked route lands with, made again and checked
-    /// in full now; `None` lands the drawn draft.
+    /// The glossed draft a clicked route lands with; reuses the drawn cache
+    /// when the board revision, efforts, draft and net classes are unchanged,
+    /// otherwise makes and checks it now. `None` lands the drawn draft.
     pub(super) fn landing_gloss(&self) -> Option<RouteDraft> {
         let session = self.interaction_state.pcb_tool.as_ref()?;
         let router = session.router.as_ref()?;
@@ -255,11 +286,25 @@ impl Signex {
         if efforts.is_off() || router.bus.is_some() {
             return None;
         }
-        let board = self.document_state.pcb_board(&session.path)?;
+        let engine = self.document_state.board_engine(&session.path)?;
+        let revision = engine.revision();
+        let classes = self.board_net_classes(&session.path);
+        if let Some(cache) = router.gloss.cache.as_ref().filter(|cache| {
+            cache.revision == revision
+                && cache.efforts == efforts
+                && cache.draft == router.draft
+                && cache.classes.as_slice() == classes
+        }) {
+            return cache.drawn.clone();
+        }
+        let board = engine.board();
+        let fills_key = (session.path.clone(), revision);
+        let board_fills = self.interaction_state.pcb_ratsnest.fills_for(&fills_key);
         let inputs = GlossInputs {
             board,
+            board_fills,
             rules: &router.rules,
-            classes: self.board_net_classes(&session.path),
+            classes,
             efforts,
             frozen: router.gloss.frozen.unwrap_or_default(),
             laid: &router.gloss.laid,

@@ -7,8 +7,11 @@
 
 use std::path::Path;
 
-use signex_engine::pcb::{BoardCommand, BoardPatch};
+use pcb_geom::PourDirty;
+use signex_engine::pcb::{BoardCommand, BoardItem, BoardItemId, BoardPatch, BoardPatchKind};
 use signex_renderer::pcb::PcbSnapshot;
+use signex_types::pcb::PcbBoard;
+use signex_types::pcb_free::free_pad_frame;
 
 use crate::app::Signex;
 use crate::app::document_lease::step_kind;
@@ -25,10 +28,29 @@ impl Signex {
         commands: Vec<BoardCommand>,
         checked: Option<CheckedStep<'_>>,
     ) -> Result<Vec<BoardPatch>, BoardEditError> {
+        self.execute_board_commands_then(path, commands, checked, |_| {})
+    }
+
+    /// [`Self::execute_board_commands`], running `before_repaint` right after
+    /// the edit commits and before [`Self::after_board_change`] rebuilds the
+    /// canvas. Callers that end an active route on land use this so the canvas
+    /// paints the settled state once instead of twice.
+    pub(crate) fn execute_board_commands_then(
+        &mut self,
+        path: &Path,
+        commands: Vec<BoardCommand>,
+        checked: Option<CheckedStep<'_>>,
+        before_repaint: impl FnOnce(&mut Self),
+    ) -> Result<Vec<BoardPatch>, BoardEditError> {
         if let Some(line) = self.refuse_if_leased(path, EditKind::Edit) {
             self.ui_state.command_replay.forget_board_marks();
             return Err(BoardEditError::Leased(line));
         }
+        let from_rev = self.document_state.pcb_revisions.get(path).copied();
+        let dirty = self
+            .document_state
+            .pcb_board(path)
+            .and_then(|board| pour_dirty_for_commands(board, &commands));
         let recorded = self.board_edit_to_record(path, &commands);
         let patches = match self.document_state.execute_board(path, commands, checked) {
             Ok(patches) => patches,
@@ -40,6 +62,8 @@ impl Signex {
         if patches.is_empty() {
             self.ui_state.command_replay.forget_board_marks();
         } else {
+            self.record_pour_dirty(path, from_rev, dirty, &patches);
+            before_repaint(self);
             self.after_board_change(path);
             if let Some(record) = recorded {
                 self.note_board_edit(path, record);
@@ -59,13 +83,40 @@ impl Signex {
         if let Some(line) = self.refuse_if_leased(path, EditKind::Edit) {
             return Err(BoardEditError::Leased(line));
         }
+        let from_rev = self.document_state.pcb_revisions.get(path).copied();
+        let dirty = self
+            .document_state
+            .pcb_board(path)
+            .and_then(|board| pour_dirty_for_commands(board, &commands));
         let patches = self
             .document_state
             .execute_board_grouped(path, commands, step, group)?;
         if !patches.is_empty() {
+            self.record_pour_dirty(path, from_rev, dirty, &patches);
             self.after_board_change(path);
         }
         Ok(patches)
+    }
+
+    fn record_pour_dirty(
+        &mut self,
+        path: &Path,
+        from_rev: Option<u64>,
+        dirty: Option<PourDirty>,
+        patches: &[BoardPatch],
+    ) {
+        let to_rev = self.document_state.pcb_revisions.get(path).copied();
+        let after = self.document_state.pcb_board(path);
+        if let (Some(from), Some(to), Some(after), Some(mut dirty)) =
+            (from_rev, to_rev, after, dirty)
+            && apply_post_patches_to_dirty(after, patches, &mut dirty)
+        {
+            self.interaction_state
+                .pcb_ratsnest
+                .note_pour_dirty(path, from, to, dirty);
+        } else {
+            self.interaction_state.pcb_ratsnest.clear_pour_dirty();
+        }
     }
 
     /// One undo (`undo`) or redo of the board at `path`. Whether it moved; a
@@ -101,6 +152,7 @@ impl Signex {
                 self.carry_drc_over_waiver_step(path, before);
                 self.drop_pcb_footprint_draft_of(path);
                 self.interaction_state.pcb_primitive.drop_drafts_of(path);
+                self.interaction_state.pcb_ratsnest.clear_pour_dirty();
                 self.after_board_change(path);
                 true
             }
@@ -197,4 +249,152 @@ impl Signex {
             canvas.clear_content_cache();
         }
     }
+}
+
+/// Conservatively compute the dirty copper footprint of `commands` applied to
+/// `before`. Returns `None` for any board-global, zone, footprint, text, or
+/// graphic command so the caller falls back to a full repour.
+fn pour_dirty_for_commands(before: &PcbBoard, commands: &[BoardCommand]) -> Option<PourDirty> {
+    let mut dirty = PourDirty::default();
+    for cmd in commands {
+        match cmd {
+            BoardCommand::AddItems { items } => {
+                for item in items {
+                    match item {
+                        BoardItem::Segment(s) => dirty.add_segment(s),
+                        BoardItem::Via(v) => dirty.add_via(v),
+                        BoardItem::Arc(a) => dirty.add_arc(a),
+                        BoardItem::Dimension(_) => {}
+                        _ => return None,
+                    }
+                }
+            }
+            BoardCommand::DeleteItems { items } => {
+                for id in items {
+                    match id {
+                        BoardItemId::Segment(uuid) => {
+                            let seg = before.segments.iter().find(|s| s.uuid == *uuid)?;
+                            dirty.add_segment(seg);
+                        }
+                        BoardItemId::Via(uuid) => {
+                            let via = before.vias.iter().find(|v| v.uuid == *uuid)?;
+                            dirty.add_via(via);
+                        }
+                        BoardItemId::Arc(uuid) => {
+                            let arc = before.free.arcs.iter().find(|a| a.uuid == *uuid)?;
+                            dirty.add_arc(arc);
+                        }
+                        BoardItemId::Dimension(_) => {}
+                        _ => return None,
+                    }
+                }
+            }
+            BoardCommand::ReplaceItems { items } | BoardCommand::RestoreReplacedItems { items } => {
+                for item in items {
+                    match item {
+                        BoardItem::Segment(new_s) => {
+                            let old_s = before.segments.iter().find(|s| s.uuid == new_s.uuid)?;
+                            dirty.add_segment(old_s);
+                            dirty.add_segment(new_s);
+                        }
+                        BoardItem::Via(new_v) => {
+                            let old_v = before.vias.iter().find(|v| v.uuid == new_v.uuid)?;
+                            dirty.add_via(old_v);
+                            dirty.add_via(new_v);
+                        }
+                        BoardItem::Arc(new_a) => {
+                            let old_a = before.free.arcs.iter().find(|a| a.uuid == new_a.uuid)?;
+                            dirty.add_arc(old_a);
+                            dirty.add_arc(new_a);
+                        }
+                        BoardItem::Dimension(_) => {}
+                        _ => return None,
+                    }
+                }
+            }
+            BoardCommand::ReplacePads { pads } | BoardCommand::RestoreReplacedPads { pads } => {
+                for fp_pad in pads {
+                    let fp = before
+                        .footprints
+                        .iter()
+                        .find(|f| f.uuid == fp_pad.footprint)?;
+                    let old_pad = fp.pads.iter().find(|p| p.uuid == fp_pad.pad.uuid)?;
+                    dirty.add_pad_layers(fp, old_pad);
+                    dirty.add_pad_layers(fp, &fp_pad.pad);
+                }
+            }
+            BoardCommand::SetItemsLocked { .. }
+            | BoardCommand::SetGridSize { .. }
+            | BoardCommand::SetFootprintLocked { .. }
+            | BoardCommand::SetFootprintLink { .. }
+            | BoardCommand::SetFootprintComponent { .. } => {}
+            _ => return None,
+        }
+    }
+    Some(dirty)
+}
+
+/// Account for any engine-synthesized post-command patches (such as
+/// `dimension_refit` and `restore_touched_rings`) and verify no unexpected
+/// patch kind occurred. Returns `false` if a full repour is required.
+fn apply_post_patches_to_dirty(
+    after: &PcbBoard,
+    patches: &[BoardPatch],
+    dirty: &mut PourDirty,
+) -> bool {
+    let free_frame = free_pad_frame();
+    for patch in patches {
+        match patch.kind {
+            BoardPatchKind::ItemsAdded
+            | BoardPatchKind::ItemsDeleted
+            | BoardPatchKind::ItemsReplaced => {
+                if patch.items.iter().any(|id| {
+                    !matches!(
+                        id,
+                        BoardItemId::Segment(_)
+                            | BoardItemId::Via(_)
+                            | BoardItemId::Arc(_)
+                            | BoardItemId::Dimension(_)
+                    )
+                }) {
+                    return false;
+                }
+            }
+            BoardPatchKind::PadsReplaced
+            | BoardPatchKind::ItemsLockSet
+            | BoardPatchKind::GridChanged
+            | BoardPatchKind::FootprintLockSet
+            | BoardPatchKind::FootprintLinkSet
+            | BoardPatchKind::FootprintComponentSet => {}
+            BoardPatchKind::RingsSet => {
+                for id in &patch.items {
+                    match id {
+                        BoardItemId::Via(uuid) => {
+                            let Some(via) = after.vias.iter().find(|v| v.uuid == *uuid) else {
+                                return false;
+                            };
+                            dirty.add_via(via);
+                        }
+                        BoardItemId::Footprint(uuid) => {
+                            let Some(fp) = after.footprints.iter().find(|f| f.uuid == *uuid) else {
+                                return false;
+                            };
+                            for pad in &fp.pads {
+                                dirty.add_pad_layers(fp, pad);
+                            }
+                        }
+                        BoardItemId::FreePad(uuid) => {
+                            let Some(pad) = after.free.pads.iter().find(|p| p.uuid == *uuid) else {
+                                return false;
+                            };
+                            dirty.add_pad_layers(&free_frame, pad);
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
 }

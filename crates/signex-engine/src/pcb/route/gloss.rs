@@ -13,8 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pcb_geom::{
-    GlossDirections, GlossRules, Glossed, PointNm, StrictGloss, gloss_with, islands_match,
-    layer_mask, net_routed_length_mm, track_length_mm,
+    GlossDirections, GlossRules, Glossed, PointNm, StrictGloss, ZoneFills, gloss_with,
+    islands_match_with_fills, layer_mask, net_routed_length_mm, track_length_mm, via_layers,
 };
 use signex_types::corner::CornerMode;
 use signex_types::net_class::NetClass;
@@ -200,6 +200,19 @@ pub fn checked_gloss(
     clearance: &ClearanceRule,
     reach: i64,
 ) -> Option<RouteDraft> {
+    checked_gloss_with_fills(board, draft, ask, clearance, reach, None)
+}
+
+/// [`checked_gloss`] reusing `board_fills` (when already computed for `board`)
+/// for pours on copper layers that neither `draft` nor its gloss modifies.
+pub fn checked_gloss_with_fills(
+    board: &PcbBoard,
+    draft: &RouteDraft,
+    ask: &GlossAsk,
+    clearance: &ClearanceRule,
+    reach: i64,
+    board_fills: Option<&ZoneFills>,
+) -> Option<RouteDraft> {
     let glossed = gloss_draft(board, draft, ask)?;
     let kept = |id: &Uuid| {
         glossed
@@ -216,10 +229,48 @@ pub fn checked_gloss(
     let before = draft.applied_to(board);
     let after = glossed.applied_to(board);
     let nets = touched_nets(board, draft, &glossed);
-    if !islands_match(&before, &after, &nets) {
+    let (draft_layers, gloss_layers) = changed_layers(draft, &glossed);
+    if !islands_match_with_fills(
+        &before,
+        &after,
+        &nets,
+        board_fills,
+        draft_layers,
+        gloss_layers,
+    ) {
         return None;
     }
     keeps_pushed_lengths(board, draft, &glossed, &after).then_some(glossed)
+}
+
+/// `(draft_layers, gloss_layers)`:
+/// - `draft_layers`: copper layers touched by any track or via of `draft` or
+///   `glossed` (layers outside this mask are identical to `board`).
+/// - `gloss_layers`: copper layers where `draft` and `glossed` differ (layers
+///   outside this mask are identical between `before` and `after`).
+fn changed_layers(draft: &RouteDraft, glossed: &RouteDraft) -> (u32, u32) {
+    let track_bit = |t: &Segment| layer_mask(std::iter::once(t.layer.as_str()));
+    let draft_layers = draft
+        .tracks
+        .iter()
+        .chain(&draft.shoved)
+        .chain(&draft.shoved_from)
+        .chain(&glossed.tracks)
+        .chain(&glossed.shoved)
+        .fold(0u32, |m, t| m | track_bit(t))
+        | draft
+            .vias
+            .iter()
+            .chain(&glossed.vias)
+            .fold(0u32, |m, v| m | via_layers(v));
+    let before_tracks: Vec<&Segment> = draft.tracks.iter().chain(&draft.shoved).collect();
+    let after_tracks: Vec<&Segment> = glossed.tracks.iter().chain(&glossed.shoved).collect();
+    let gloss_layers = before_tracks
+        .iter()
+        .filter(|t| !after_tracks.contains(t))
+        .chain(after_tracks.iter().filter(|t| !before_tracks.contains(t)))
+        .fold(0u32, |m, t| m | track_bit(t));
+    (draft_layers, gloss_layers)
 }
 
 /// The rules of one gloss of `tracks`: Weak's directions, the pins, and
@@ -275,22 +326,30 @@ fn apply(tracks: &mut Vec<Segment>, glossed: &Glossed) {
 }
 
 /// The nets whose islands a gloss can change: the route's, the pushed
-/// tracks', and those of the pours whose outline comes near a moved track
-/// (old or new place): within its box grown by half its width, the widest
-/// pour clearance and a millimetre more.
+/// tracks', and those of the pours on the same copper layer whose outline
+/// comes near a track moved by gloss (old or new place): within its box grown
+/// by half its width, the widest pour clearance and a millimetre more.
 fn touched_nets(board: &PcbBoard, draft: &RouteDraft, glossed: &RouteDraft) -> BTreeSet<u32> {
     let mut nets: BTreeSet<u32> = (draft.tracks.iter().chain(&draft.shoved))
         .map(|t| t.net)
         .collect();
-    let moved: Vec<&Segment> = (draft.tracks.iter().chain(&draft.shoved))
-        .chain(glossed.tracks.iter().chain(&glossed.shoved))
+    let before_tracks: Vec<&Segment> = draft.tracks.iter().chain(&draft.shoved).collect();
+    let after_tracks: Vec<&Segment> = glossed.tracks.iter().chain(&glossed.shoved).collect();
+    let moved: Vec<(&Segment, u32)> = before_tracks
+        .iter()
+        .filter(|t| !after_tracks.contains(t))
+        .chain(after_tracks.iter().filter(|t| !before_tracks.contains(t)))
+        .map(|&t| (t, layer_mask(std::iter::once(t.layer.as_str()))))
         .collect();
     let reach = 1.0 + board.zones.iter().map(|z| z.clearance).fold(0.0, f64::max);
-    let reaches = |zone: &[Point]| {
+    let reaches = |zone: &[Point], zone_layers: u32| {
         let Some((lo, hi)) = box_of(zone) else {
             return false;
         };
-        moved.iter().any(|t| {
+        moved.iter().any(|&(t, t_layers)| {
+            if t_layers & zone_layers == 0 {
+                return false;
+            }
             let Some((a, b)) = box_of(&[t.start, t.end]) else {
                 return false;
             };
@@ -299,7 +358,8 @@ fn touched_nets(board: &PcbBoard, draft: &RouteDraft, glossed: &RouteDraft) -> B
         })
     };
     for zone in board.zones.iter().filter(|z| z.is_pour() && z.net != 0) {
-        if reaches(&zone.outline) {
+        let zone_layers = layer_mask(std::iter::once(zone.layer.as_str()));
+        if zone_layers != 0 && reaches(&zone.outline, zone_layers) {
             nets.insert(zone.net);
         }
     }

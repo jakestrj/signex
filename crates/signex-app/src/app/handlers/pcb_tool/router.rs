@@ -11,13 +11,17 @@
 //! board that changed under the route is handled: `docs/PCB_TOOLS.md`,
 //! "Interactive Routing".
 
+use std::sync::Arc;
+
 use pcb_geom::CopperItem;
+use pcb_geom::route::RouteIndex;
 use signex_drc::DrcRules;
 use signex_engine::pcb::draw::{self, TrackStyle};
 use signex_engine::pcb::placement::grid_step_mm;
 use signex_engine::pcb::route::{
     BusMember, BusStyle, LegRequest, PREVIEW_BUDGET, RouteDraft, RouteMode, RouteRefusal,
-    RouteRules, RoutedLeg, SEARCH_BUDGET, draft_fits, join_pads, reaches_pad_of, route_leg,
+    RouteRules, RoutedLeg, SEARCH_BUDGET, draft_fits, join_pads, reaches_pad_of, route_index_for,
+    route_leg, route_leg_with_index,
 };
 use signex_i18n::{MessageId, ids, t};
 use signex_types::corner::CornerRule;
@@ -49,6 +53,22 @@ pub struct AnchorVia {
     pub confirmed: bool,
 }
 
+/// Cached [`RouteIndex`] for a `(board_revision, draft)` pair so pointer
+/// moves reuse the board's spatial index instead of cloning `PcbBoard` and
+/// bulk-loading the R-tree on every cursor event.
+#[derive(Debug, Clone)]
+pub struct CachedRouteIndex {
+    pub revision: u64,
+    pub draft: RouteDraft,
+    pub index: Arc<RouteIndex>,
+}
+
+impl PartialEq for CachedRouteIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// The route being drawn: its legs not yet on the board, the rules they
 /// keep (read once when the route starts) and the board revision they were
 /// last checked against.
@@ -75,6 +95,8 @@ pub struct RouterState {
     pub gloss: RouteGlossState,
     /// Layer-change via placed at the current anchor via Ctrl+Shift+scroll.
     pub anchor_via: Option<AnchorVia>,
+    /// Cached spatial index for the current `(revision, draft)`.
+    pub world_cache: Option<CachedRouteIndex>,
 }
 
 /// The nets of a pair or bus route and the tracks they run in. The centre
@@ -173,6 +195,7 @@ impl Signex {
             self.note_board_tool(line.into_string());
             return;
         }
+        self.ensure_router_world_cache();
         let Some((board, session)) = self.active_pcb().zip(self.own_board_tool()) else {
             return;
         };
@@ -325,6 +348,7 @@ impl Signex {
                 joined_lines: Vec::new(),
                 gloss: RouteGlossState::default(),
                 anchor_via: None,
+                world_cache: None,
             });
         }
     }
@@ -447,13 +471,34 @@ impl Signex {
             label: &label,
             expected_revision,
         };
-        self.execute_board_commands(&path, commands, Some(step))
-            .map_err(|error| error.to_string())?;
+        let mut landed_joined_lines = Vec::new();
+        self.execute_board_commands_then(&path, commands, Some(step), |app| {
+            // Clear the route state before `after_board_change` paints the
+            // board so the canvas rebuilds once in its settled state (no net
+            // focus, no mid-route ratsnest split) instead of painting twice.
+            if let Some(session) = app.interaction_state.pcb_tool.as_mut() {
+                if let Some(router) = session.router.as_mut() {
+                    landed_joined_lines = std::mem::take(&mut router.joined_lines);
+                }
+                session.points.clear();
+                session.route = None;
+                session.router = None;
+                session.anchor_via_point = None;
+            }
+            app.interaction_state.route_page.end_route();
+            app.interaction_state.pcb_ratsnest.clear_route();
+        })
+        .map_err(|error| error.to_string())?;
+        for line in landed_joined_lines {
+            crate::diagnostics::log_info(line);
+        }
         if say_dropped {
             self.say_gloss_dropped(&path);
         }
         self.say_loops_removed(&path, removed.len());
-        self.refresh_pcb_highlight();
+        if self.active_tab_path().as_deref() != Some(path.as_path()) {
+            self.refresh_pcb_highlight();
+        }
         Ok(())
     }
 
@@ -542,9 +587,38 @@ impl Signex {
         if held {
             return;
         }
+        self.ensure_router_world_cache();
         let preview = self.preview_leg(key);
         if let Some(router) = self.own_router_mut() {
             router.preview = Some(preview);
+        }
+    }
+
+    /// Populate `router.world_cache` for the live board revision and current
+    /// draft when absent or stale, so preview moves and clicks reuse the same
+    /// `RouteIndex` without cloning `PcbBoard` or rebuilding the R-tree.
+    fn ensure_router_world_cache(&mut self) {
+        let built = (|| {
+            let session = self.own_board_tool()?;
+            let router = session.router.as_ref()?;
+            let engine = self.document_state.board_engine(&session.path)?;
+            let revision = engine.revision();
+            let valid = router
+                .world_cache
+                .as_ref()
+                .is_some_and(|c| c.revision == revision && c.draft == router.draft);
+            if valid {
+                return None;
+            }
+            let index = route_index_for(engine.board(), &router.draft);
+            Some(CachedRouteIndex {
+                revision,
+                draft: router.draft.clone(),
+                index,
+            })
+        })();
+        if let (Some(cache), Some(router)) = (built, self.own_router_mut()) {
+            router.world_cache = Some(cache);
         }
     }
 
@@ -617,7 +691,7 @@ impl Signex {
                     via: via.map(|via| rule_via(via, &router.rules)),
                 };
                 let modes = (key.corner, key.mode, PREVIEW_BUDGET);
-                match route_on(board, router, leg, modes, Uuid::nil) {
+                match route_on_revision(board, router, key.revision, leg, modes, Uuid::nil) {
                     Ok(leg) => {
                         // A leg stopped short (#3497) reaches no pad.
                         out.end_via = end.via.filter(|_| leg.stopped_at.is_none());
@@ -701,6 +775,17 @@ pub(super) fn route_on(
     board: &PcbBoard,
     router: &RouterState,
     leg: LegRequest,
+    modes: (CornerRule, RouteMode, usize),
+    ids: impl FnMut() -> Uuid,
+) -> Result<RoutedLeg, RouteRefusal> {
+    route_on_revision(board, router, router.revision, leg, modes, ids)
+}
+
+fn route_on_revision(
+    board: &PcbBoard,
+    router: &RouterState,
+    revision: u64,
+    leg: LegRequest,
     (corner, mode, budget): (CornerRule, RouteMode, usize),
     ids: impl FnMut() -> Uuid,
 ) -> Result<RoutedLeg, RouteRefusal> {
@@ -714,6 +799,13 @@ pub(super) fn route_on(
         grid_mm: search_grid_mm(board),
         budget,
     };
+    if let Some(cached) = router
+        .world_cache
+        .as_ref()
+        .filter(|c| c.revision == revision && c.draft == router.draft)
+    {
+        return route_leg_with_index(board, &router.draft, &cached.index, leg, &route, ids);
+    }
     route_leg(board, &router.draft, leg, &route, ids)
 }
 
