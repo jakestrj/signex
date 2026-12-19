@@ -9,6 +9,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use rstar::{AABB, RTree, RTreeObject};
 use signex_types::corner::{CornerMode, CornerRule};
@@ -18,6 +19,39 @@ use crate::index::envelope_of;
 use crate::rect::RectNm;
 use crate::shape::Shape;
 use crate::units::PointNm;
+
+/// Minimal deterministic non-cryptographic hasher (FxHash-style) for A*
+/// integer-coordinate maps, avoiding SipHash overhead without adding a crate.
+#[derive(Default)]
+struct FxHasher(u64);
+
+const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(FX_SEED);
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(FX_SEED);
+    }
+
+    #[inline]
+    fn write_i64(&mut self, i: i64) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(FX_SEED);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 /// How a leg is searched.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -184,6 +218,9 @@ pub fn walkaround(
     to: PointNm,
     walk: &Walk,
 ) -> Option<Vec<PointNm>> {
+    if walk.step <= 0 {
+        return None;
+    }
     if let Some(path) = direct(walk.rule, from, to, |a, b| is_clear(world, walk, a, b)) {
         return Some(path);
     }
@@ -192,7 +229,7 @@ pub fn walkaround(
     if !is_clear(world, walk, from, from) || !is_clear(world, walk, to, to) {
         return None;
     }
-    let step = walk.step.max(1);
+    let step = walk.step;
     let span = (to.x - from.x).abs().max((to.y - from.y).abs());
     let window = RectNm::new(from, to).inflate(span.max(16 * step));
     let obstacles = WalkObstacles::build(world, walk, window);
@@ -245,8 +282,26 @@ const JOIN_EVERY: usize = 16;
 /// The direction a lattice point was reached in; `START` for the anchor.
 const START: u8 = 8;
 
-/// A lattice point and the move that reached it.
+/// A lattice point and (when `max_45` constrains turns) the move that reached it.
 type State = (i64, i64, u8);
+
+/// Canonical undirected edge key between two lattice points.
+type EdgeKey = ((i64, i64), (i64, i64));
+
+/// Best known path entry for one search state, combining cost, parent and the
+/// actual incoming direction (needed for turn penalties even when `State.2` is
+/// collapsed to `0` for non-45° modes).
+#[derive(Clone, Copy)]
+struct Node {
+    cost: i64,
+    parent: Option<State>,
+    dir: u8,
+}
+
+#[inline]
+fn edge_key(a: (i64, i64), b: (i64, i64)) -> EdgeKey {
+    if a <= b { (a, b) } else { (b, a) }
+}
 
 fn lattice_search(
     obstacles: &WalkObstacles,
@@ -255,7 +310,10 @@ fn lattice_search(
     to: PointNm,
     window: RectNm,
 ) -> Option<Vec<PointNm>> {
-    let step = walk.step.max(1);
+    let step = walk.step;
+    if step <= 0 {
+        return None;
+    }
     let moves: &[(i64, i64)] = if walk.rule.mode == CornerMode::Ortho90 {
         &MOVES[..4]
     } else {
@@ -278,21 +336,38 @@ fn lattice_search(
         walk.rule.mode,
         CornerMode::Angle45Start | CornerMode::Angle45End
     );
-    let start: State = (0, 0, START);
-    let mut best: HashMap<State, i64> = HashMap::from([(start, 0)]);
-    let mut parent: HashMap<State, State> = HashMap::new();
-    let mut open = BinaryHeap::from([Reverse((estimate(from), 0_i64, start))]);
+    // In non-45° modes, collapse heading out of the state key to cut state
+    // count 4×/8× (a bounded approximation under `turn = step / 2`).
+    let key = |i: i64, j: i64, dir: u8| -> State { (i, j, if max_45 { dir } else { 0 }) };
+    let start: State = key(0, 0, START);
+    let mut visited: FastMap<State, Node> = FastMap::default();
+    visited.insert(
+        start,
+        Node {
+            cost: 0,
+            parent: None,
+            dir: START,
+        },
+    );
+    let mut edge_clear: FastMap<EdgeKey, bool> = FastMap::default();
+    // Break equal-`f` ties by largest `g` (smallest `h`, closest to target)
+    // so open plateaus expand toward the goal instead of BFS-style from start.
+    let mut open = BinaryHeap::from([Reverse((estimate(from), Reverse(0_i64), start))]);
     let mut expanded = 0_usize;
     let mut nearest = i64::MAX;
-    while let Some(Reverse((_, cost, state))) = open.pop() {
-        if best.get(&state).is_some_and(|&held| cost > held) {
+    while let Some(Reverse((_, Reverse(cost), state))) = open.pop() {
+        let Some(&node) = visited.get(&state) else {
+            continue;
+        };
+        if cost > node.cost {
             continue;
         }
         expanded += 1;
         if expanded > walk.budget {
             return None;
         }
-        let here = point((state.0, state.1));
+        let here_ij = (state.0, state.1);
+        let here = point(here_ij);
         // Joining the target costs a few clearance checks: try it from a
         // point no farther than any tried yet, and now and then otherwise.
         let left = estimate(here);
@@ -301,40 +376,61 @@ fn lattice_search(
         if state != start
             && try_join
             && let Some(tail) = direct(walk.rule, here, to, |a, b| obstacles.is_clear(a, b))
-            && (!max_45 || joins_45_at_most(MOVES[usize::from(state.2)], here, &tail))
+            && (!max_45 || joins_45_at_most(MOVES[usize::from(node.dir)], here, &tail))
         {
-            let mut path: Vec<PointNm> = trace(&parent, state).into_iter().map(point).collect();
+            let mut path: Vec<PointNm> = trace(&visited, state).into_iter().map(point).collect();
             path.extend(tail.into_iter().skip(1));
             return Some(path);
         }
         for (index, &(dx, dy)) in moves.iter().enumerate() {
-            let next: State = (state.0 + dx, state.1 + dy, index as u8);
-            let there = point((next.0, next.1));
+            let dir = index as u8;
+            let there_ij = (state.0 + dx, state.1 + dy);
+            let next: State = key(there_ij.0, there_ij.1, dir);
+            let there = point(there_ij);
             if !window.contains_point(there) {
                 continue;
             }
             if max_45
-                && state.2 != START
-                && !turns_45_at_most(MOVES[usize::from(state.2)], (dx, dy))
+                && node.dir != START
+                && !turns_45_at_most(MOVES[usize::from(node.dir)], (dx, dy))
             {
                 continue;
             }
             let length = if dx != 0 && dy != 0 { diagonal } else { step };
-            let turn = if state.2 != START && state.2 != next.2 {
+            let turn = if node.dir != START && node.dir != dir {
                 step / 2
             } else {
                 0
             };
             let next_cost = cost + length + turn;
-            if best.get(&next).is_some_and(|&held| held <= next_cost) {
+            if visited.get(&next).is_some_and(|held| held.cost <= next_cost) {
                 continue;
             }
-            if !obstacles.is_clear(here, there) {
+            let ek = edge_key(here_ij, there_ij);
+            let clear = match edge_clear.get(&ek) {
+                Some(&cached) => cached,
+                None => {
+                    let ok = obstacles.is_clear(here, there);
+                    edge_clear.insert(ek, ok);
+                    ok
+                }
+            };
+            if !clear {
                 continue;
             }
-            best.insert(next, next_cost);
-            parent.insert(next, state);
-            open.push(Reverse((next_cost + estimate(there), next_cost, next)));
+            visited.insert(
+                next,
+                Node {
+                    cost: next_cost,
+                    parent: Some(state),
+                    dir,
+                },
+            );
+            open.push(Reverse((
+                next_cost + estimate(there),
+                Reverse(next_cost),
+                next,
+            )));
         }
     }
     None
@@ -357,9 +453,9 @@ fn joins_45_at_most(along: (i64, i64), here: PointNm, tail: &[PointNm]) -> bool 
 }
 
 /// The lattice points from the anchor to `state`.
-fn trace(parent: &HashMap<State, State>, mut state: State) -> Vec<(i64, i64)> {
+fn trace(visited: &FastMap<State, Node>, mut state: State) -> Vec<(i64, i64)> {
     let mut cells = vec![(state.0, state.1)];
-    while let Some(&previous) = parent.get(&state) {
+    while let Some(previous) = visited.get(&state).and_then(|n| n.parent) {
         cells.push((previous.0, previous.1));
         state = previous;
     }

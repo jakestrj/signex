@@ -157,3 +157,18 @@ fn a_way_round_in_a_45_degree_mode_turns_45_degrees_at_most() {
         }
     }
 }
+
+#[test]
+fn walk_step_zero_or_negative_returns_none() {
+    let board = board(Vec::new(), Vec::new());
+    let world = RouteWorld::new(&board, &rule);
+    for step in [0, -nm(0.5)] {
+        let mut w = walk(CornerMode::Ortho90);
+        w.step = step;
+        assert_eq!(
+            walkaround(&world, at(0.0, 0.0), at(5.0, 0.0), &w),
+            None,
+            "step {step} should be rejected"
+        );
+    }
+}
