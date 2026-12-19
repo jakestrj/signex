@@ -190,3 +190,37 @@ fn a_leg_reaches_a_pad_of_its_net_only_when_it_left_another() {
     assert!(!reaches_pad_of(&board, at(0.0), at(5.0), 1), "net B's");
     assert!(!reaches_pad_of(&board, at(0.0), at(10.0), 0), "no net");
 }
+
+#[test]
+fn mixed_mode_draft_still_checks_non_ignored_legs_and_shoved_tracks() {
+    let board = blocked_board();
+    let rules = DrcRules::for_board(&board, &[]).unwrap();
+    let clearance = |a: &CopperItem, b: &CopperItem| rules.clearance_between(a, b);
+    let reach = rules.widest_clearance();
+
+    let mut draft = RouteDraft::default();
+    let leg1 = leg_in(&board, RouteMode::Walkaround, (0.0, 0.0), (0.0, 6.0)).expect("clear leg 1");
+    let leg2 =
+        leg_in(&board, RouteMode::IgnoreObstacles, (0.0, 6.0), (10.0, 0.0)).expect("ignored leg 2");
+    draft.add(leg1.clone());
+    draft.add(leg2.clone());
+    assert!(draft.through_obstacles);
+    assert_eq!(
+        draft.ignored_items,
+        leg2.tracks.iter().map(|t| t.uuid).collect::<Vec<_>>()
+    );
+    assert_eq!(draft_fits(&board, &draft, &clearance, reach), Ok(()));
+
+    // A new foreign pad added onto leg 1's track must be caught even though
+    // leg 2 was laid in IgnoreObstacles mode.
+    let mut crowded_leg1 = board.clone();
+    let mut pad_on_leg1 = pad(99, 0.0, 3.0, B);
+    pad_on_leg1["uuid"] = serde_json::json!(Uuid::from_u128(0x99));
+    crowded_leg1
+        .footprints
+        .push(serde_json::from_value(pad_on_leg1).unwrap());
+    assert_eq!(
+        draft_fits(&crowded_leg1, &draft, &clearance, reach),
+        Err(RouteRefusal::Blocked)
+    );
+}

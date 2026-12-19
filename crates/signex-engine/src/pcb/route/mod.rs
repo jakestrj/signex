@@ -188,9 +188,15 @@ pub struct RouteDraft {
     /// board held them: one gone or changed leaves a gap ([`draft_fits`]).
     pub covers: Vec<Segment>,
     /// A leg was laid through other nets' copper
-    /// ([`RouteMode::IgnoreObstacles`]): [`draft_fits`] does not hold the
-    /// draft to the clearance, the design rule check reports it instead.
+    /// ([`RouteMode::IgnoreObstacles`]): [`draft_fits`] skips clearance for
+    /// those legs' items ([`Self::ignored_items`]; or the whole draft when
+    /// constructed directly with `through_obstacles: true` and empty
+    /// `ignored_items`), and the design rule check reports crossings instead.
     pub through_obstacles: bool,
+    /// Track and via ids laid in [`RouteMode::IgnoreObstacles`], so a mixed
+    /// draft still holds its earlier non-ignored legs and pushed tracks to
+    /// clearance in [`draft_fits`].
+    pub ignored_items: Vec<Uuid>,
     /// Pushed board tracks gloss merged into a neighbour (#3498): removed
     /// when the draft lands. Only a glossed draft ([`gloss::checked_gloss`])
     /// holds any; the draft a route is drawn with never does.
@@ -211,6 +217,10 @@ impl RouteDraft {
             "legs are added to the unglossed draft only"
         );
         self.through_obstacles |= leg.through_obstacles;
+        if leg.through_obstacles {
+            self.ignored_items.extend(leg.via.iter().map(|v| v.uuid));
+            self.ignored_items.extend(leg.tracks.iter().map(|t| t.uuid));
+        }
         self.vias.extend(leg.via);
         self.tracks.extend(leg.tracks);
         for moved in leg.shoved {
@@ -511,7 +521,9 @@ pub fn draft_fits(
         return Err(RouteRefusal::BoardChanged);
     }
     // Laid through obstacles on purpose: the check reports the crossings.
-    if draft.through_obstacles {
+    // Mixed drafts still hold non-ignored legs and pushed tracks to clearance.
+    let ignored: HashSet<Uuid> = draft.ignored_items.iter().copied().collect();
+    if draft.through_obstacles && ignored.is_empty() {
         return Ok(());
     }
     let index = route_index_for(board, draft);
@@ -532,9 +544,16 @@ pub fn draft_fits(
     let crowded = draft
         .tracks
         .iter()
+        .filter(|s| !ignored.contains(&s.uuid))
         .chain(&draft.shoved)
         .map(|s| ItemRef::Track(s.uuid))
-        .chain(draft.vias.iter().map(|v| ItemRef::Via(v.uuid)))
+        .chain(
+            draft
+                .vias
+                .iter()
+                .filter(|v| !ignored.contains(&v.uuid))
+                .map(|v| ItemRef::Via(v.uuid)),
+        )
         .any(|id| world.is_crowded(id));
     if crowded {
         Err(RouteRefusal::Blocked)
