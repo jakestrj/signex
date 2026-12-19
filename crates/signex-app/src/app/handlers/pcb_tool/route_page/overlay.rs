@@ -4,7 +4,10 @@
 //! area) and the length gauge beside the pointer (Show length gauge,
 //! Shift+L): the net's length with the route, and the leg on the pointer.
 
+use std::sync::Arc;
+
 use pcb_geom::Shape;
+use signex_drc::DrcRules;
 use signex_engine::pcb::draw;
 use signex_engine::pcb::route::bus_tracks;
 use signex_i18n::{ids, t};
@@ -22,13 +25,15 @@ struct Drawn {
 
 impl Signex {
     /// The route's tracks and the leg on the pointer, while any routing tool
-    /// draws a route on the board in view.
+    /// draws a route on the board in view. Reads the glossed copy when one was
+    /// drawn so clearance envelopes and length gauges match landing copper.
     fn drawn_route(&self) -> Option<Drawn> {
         let session = self.own_board_tool().filter(|s| s.is_routing())?;
         let board = self.document_state.pcb_board(&session.path)?;
         match session.tool {
             BoardPlaceTool::InteractiveRouting => {
                 let router = session.router.as_ref()?;
+                let route_draft = router.gloss.drawn().unwrap_or(&router.draft);
                 let leg = router
                     .preview
                     .as_ref()
@@ -36,7 +41,7 @@ impl Signex {
                     .map(|leg| leg.tracks.clone())
                     .unwrap_or_default();
                 Some(Drawn {
-                    route: router.draft.tracks.clone(),
+                    route: route_draft.tracks.clone(),
                     leg,
                 })
             }
@@ -56,6 +61,7 @@ impl Signex {
             }
             BoardPlaceTool::QuickRoute => {
                 let router = session.router.as_ref()?;
+                let route_draft = router.gloss.drawn().unwrap_or(&router.draft);
                 let mut leg = Vec::new();
                 if let (Some(anchor), Some(cursor), Some(layer)) = (
                     session.points.last().copied(),
@@ -73,7 +79,7 @@ impl Signex {
                     leg = draw::track_run(anchor, cursor, corner, style, Uuid::nil);
                 }
                 Some(Drawn {
-                    route: router.draft.tracks.clone(),
+                    route: route_draft.tracks.clone(),
                     leg,
                 })
             }
@@ -103,42 +109,105 @@ impl Signex {
         }
     }
 
-    /// The clearance boundary: each track of the route (or only the leg on
-    /// the pointer) grown by the clearance its net keeps from every other
-    /// net. Empty while the switch is off or no route is drawn.
-    pub(crate) fn router_clearance_shapes(&self) -> Vec<Shape> {
+    /// Populate `session.rules_cache` for tools without a `RouterState` (e.g.
+    /// `Track`) so pointer moves reuse compiled rules across the same revision.
+    pub(crate) fn ensure_tool_rules_cache(&mut self) {
+        let built = (|| {
+            let session = self.own_board_tool()?;
+            if session.router.is_some()
+                || !self.interaction_state.route_page.toggles.clearance_boundaries
+                || !matches!(session.tool, BoardPlaceTool::Track)
+            {
+                return None;
+            }
+            let engine = self.document_state.board_engine(&session.path)?;
+            let revision = engine.revision();
+            let valid = session
+                .rules_cache
+                .as_ref()
+                .is_some_and(|c| c.path == session.path && c.revision == revision);
+            if valid {
+                return None;
+            }
+            let (rules, _) = self
+                .board_design_rules(&session.path, engine.board())
+                .ok()?;
+            Some(crate::app::handlers::pcb_tool::CachedRules {
+                path: session.path.clone(),
+                revision,
+                rules: Arc::new(rules),
+            })
+        })();
+        if let (Some(cache), Some(session)) = (built, self.own_board_tool_mut()) {
+            session.rules_cache = Some(cache);
+        }
+    }
+
+    /// Compute both clearance boundary shapes and length gauge in one pass so
+    /// `drawn_route()` / `bus_tracks()` run once per highlight refresh instead
+    /// of twice.
+    pub(crate) fn router_clearance_and_gauge(&self) -> (Vec<Shape>, Option<(Point, String)>) {
         let toggles = self.interaction_state.route_page.toggles;
-        if !toggles.clearance_boundaries {
-            return Vec::new();
+        if !toggles.clearance_boundaries && !toggles.length_gauge {
+            return (Vec::new(), None);
         }
         let Some(drawn) = self.drawn_route() else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
+        let clearance = if toggles.clearance_boundaries {
+            self.clearance_shapes_for(&drawn, toggles.reduce_clearance_area)
+        } else {
+            Vec::new()
+        };
+        let gauge = if toggles.length_gauge {
+            self.length_gauge_for(&drawn)
+        } else {
+            None
+        };
+        (clearance, gauge)
+    }
+
+    fn clearance_shapes_for(&self, drawn: &Drawn, reduce: bool) -> Vec<Shape> {
         let Some(session) = self.own_board_tool() else {
             return Vec::new();
         };
-        let board = self.document_state.pcb_board(&session.path);
-        let fallback_rules = board
-            .and_then(|b| self.board_design_rules(&session.path, b).ok())
-            .map(|(r, _)| r);
-        let rules = session
-            .router
+        let revision = self
+            .document_state
+            .pcb_revisions
+            .get(&session.path)
+            .copied()
+            .unwrap_or(0);
+        let cached_rules = session
+            .rules_cache
             .as_ref()
-            .map(|r| &r.rules)
-            .or(fallback_rules.as_ref());
-        let Some(rules) = rules else {
-            return Vec::new();
-        };
-        let tracks = if toggles.reduce_clearance_area {
-            drawn.leg
+            .filter(|c| c.path == session.path && c.revision == revision)
+            .map(|c| c.rules.as_ref());
+        let owned_fallback: Option<DrcRules>;
+        let rules = if let Some(r) = session.router.as_ref().map(|r| &r.rules) {
+            r
+        } else if let Some(r) = cached_rules {
+            r
         } else {
-            drawn.route.into_iter().chain(drawn.leg).collect()
+            owned_fallback = self
+                .document_state
+                .pcb_board(&session.path)
+                .and_then(|b| self.board_design_rules(&session.path, b).ok())
+                .map(|(r, _)| r);
+            match owned_fallback.as_ref() {
+                Some(r) => r,
+                None => return Vec::new(),
+            }
+        };
+        let tracks: Vec<&Segment> = if reduce {
+            drawn.leg.iter().collect()
+        } else {
+            drawn.route.iter().chain(&drawn.leg).collect()
         };
         tracks
             .into_iter()
             .filter_map(|track| {
                 let clearance = rules.net_pair_clearance(track.net, 0);
-                match pcb_geom::track_shape(&track).ok()? {
+                match pcb_geom::track_shape(track).ok()? {
                     Shape::Capsule { a, b, radius } => Some(Shape::Capsule {
                         a,
                         b,
@@ -150,20 +219,25 @@ impl Signex {
             .collect()
     }
 
-    /// The length gauge: where it sits (the pointer) and what it says (the
-    /// net's routed length with the route and the leg, then the leg's).
-    /// `None` while the switch is off or no route is drawn.
-    pub(crate) fn router_length_gauge(&self) -> Option<(Point, String)> {
-        if !self.interaction_state.route_page.toggles.length_gauge {
-            return None;
-        }
-        let drawn = self.drawn_route()?;
+    fn length_gauge_for(&self, drawn: &Drawn) -> Option<(Point, String)> {
         let session = self.own_board_tool()?;
         let at = session.cursor?;
         let board = self.document_state.pcb_board(&session.path)?;
+        let revision = self
+            .document_state
+            .pcb_revisions
+            .get(&session.path)
+            .copied()
+            .unwrap_or(0);
+        let canvas = self
+            .interaction_state
+            .acting_window
+            .or(self.ui_state.main_window_id)
+            .map(|id| self.interaction_state.pcb_canvas_for_window(id))
+            .unwrap_or(&self.interaction_state.pcb_canvas);
         if let Some(bus) = session.router.as_ref().and_then(|r| r.bus.as_ref()) {
             let net0 = bus.members.first()?.net;
-            let on_board = pcb_geom::net_matched_length_mm(board, net0).unwrap_or(0.0);
+            let on_board = canvas.cached_net_matched_length_mm(board, net0, revision);
             let route = pcb_geom::tracks_length_mm(drawn.route.iter().filter(|t| t.net == net0))
                 .unwrap_or(0.0);
             let leg = pcb_geom::tracks_length_mm(drawn.leg.iter().filter(|t| t.net == net0))
@@ -171,6 +245,8 @@ impl Signex {
             let total0 = on_board + route + leg;
             let line = if bus.members.len() == 2 {
                 let net1 = bus.members[1].net;
+                // Cache holds one net; compute second member directly so the
+                // primary member cache stays warm across pointer moves.
                 let on_board1 = pcb_geom::net_matched_length_mm(board, net1).unwrap_or(0.0);
                 let route1 =
                     pcb_geom::tracks_length_mm(drawn.route.iter().filter(|t| t.net == net1))
@@ -191,7 +267,7 @@ impl Signex {
             return Some((at, line));
         }
         let net = session.route?.net;
-        let on_board = pcb_geom::net_matched_length_mm(board, net).unwrap_or(0.0);
+        let on_board = canvas.cached_net_matched_length_mm(board, net, revision);
         let route = pcb_geom::tracks_length_mm(drawn.route.iter()).unwrap_or(0.0);
         let leg = pcb_geom::tracks_length_mm(drawn.leg.iter()).unwrap_or(0.0);
         let line = t!(

@@ -262,6 +262,7 @@ impl Signex {
         // The leg on the pointer is routed here, once per change, not per
         // repaint (#2389).
         self.update_router_preview();
+        self.ensure_tool_rules_cache();
         let carry = self
             .interaction_state
             .pcb_carry
@@ -276,8 +277,9 @@ impl Signex {
         highlight.obstacles = self.router_obstacle_shapes();
         highlight.lookahead = self.router_lookahead_shapes();
         // The routing page's clearance boundary and length gauge (#3497).
-        highlight.clearance = self.router_clearance_shapes();
-        highlight.gauge = self.router_length_gauge();
+        let (clearance, gauge) = self.router_clearance_and_gauge();
+        highlight.clearance = clearance;
+        highlight.gauge = gauge;
         highlight.snap = self.board_snap_indicator();
         let part = self.pcb_part_ghost(carry.as_ref());
         // A route or track run being drawn is drawn whole, never dimmed.

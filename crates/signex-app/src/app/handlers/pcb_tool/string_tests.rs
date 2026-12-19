@@ -27,6 +27,7 @@ fn arm_string(app: &mut Signex, path: &Path) {
         pending_via: None,
         paused: None,
         note: None,
+        rules_cache: None,
     });
 }
 

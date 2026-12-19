@@ -143,6 +143,22 @@ pub struct PendingVia {
     pub target_layer: CopperLayer,
 }
 
+/// Cached compiled [`signex_drc::DrcRules`] for `(path, revision)` so tools
+/// without a `RouterState` (e.g. `Track`) reuse compiled rules across pointer
+/// moves while `ClearanceBoundaries` is enabled.
+#[derive(Debug, Clone)]
+pub struct CachedRules {
+    pub path: PathBuf,
+    pub revision: u64,
+    pub rules: std::sync::Arc<signex_drc::DrcRules>,
+}
+
+impl PartialEq for CachedRules {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// A placement tool armed on one board in one window, and the shape it is
 /// drawing.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +191,8 @@ pub struct BoardToolSession {
     /// Why the last click added nothing, for the status bar; the next click
     /// clears it.
     pub note: Option<String>,
+    /// Cached compiled rules for non-router tools (`Track` clearance overlay).
+    pub rules_cache: Option<CachedRules>,
 }
 
 impl BoardToolSession {
@@ -261,6 +279,7 @@ impl Signex {
             pending_via: None,
             paused: None,
             note: None,
+            rules_cache: None,
         });
         crate::diagnostics::log_info(self.board_tool_hint(tool));
         self.sync_route_ratsnest();
