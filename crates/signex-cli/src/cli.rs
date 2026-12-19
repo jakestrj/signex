@@ -20,6 +20,7 @@ signex-cli: run Signex commands without a window
 USAGE:
     signex-cli run <project> [OPTIONS] < commands.jsonl
     signex-cli run <project> <command-id> [--arg key=value]... [OPTIONS]
+    signex-cli mcp <project> [OPTIONS]
     signex-cli commands [--json]
     signex-cli agent-log <project> [--access]
     signex-cli library check <library> [--with <library>]... [--strict] [--json]
@@ -103,6 +104,11 @@ prints one JSON line with the account, never the token.
 agent-log prints the project's agent journal as a table (the edits agents made;
 with --access, who connected and with what rights). It only reads.
 
+mcp starts a Model Context Protocol (JSON-RPC 2.0) server on standard input
+and output exposing `catalog`, `open`, `search`, `do`, and `render` (including
+cropped PNG views by region, designator, or net). It takes the same routing
+and permission options as `run` (--attach, --headless, --mode, --save, --allow).
+
 Nothing is written without --save. See docs/CLI.md.";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -111,6 +117,8 @@ pub enum Invocation {
     Version,
     Commands,
     Run(RunOptions),
+    /// `mcp <project> [OPTIONS]`: JSON-RPC 2.0 MCP server over stdio.
+    Mcp(RunOptions),
     /// `agent-log <project> [--access]`.
     AgentLog(PathBuf, crate::agent_log::Which),
     /// `library <verb> ...`: a library tool, no project.
@@ -166,6 +174,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Strin
             [other, ..] => Err(format!("`commands` takes only --json, not `{other}`")),
         },
         Some("run") => parse_run(args).map(Invocation::Run),
+        Some("mcp") => parse_mcp(args).map(Invocation::Mcp),
         Some("notebook") => notebook::parse(args).map(Invocation::Run),
         Some("agent-log") => parse_agent_log(args),
         Some("library") => library::parse(args).map(Invocation::Library),
@@ -186,6 +195,16 @@ fn parse_agent_log(args: impl Iterator<Item = String>) -> Result<Invocation, Str
     }
     let project = project.ok_or("`agent-log` needs a project path")?;
     Ok(Invocation::AgentLog(project, which))
+}
+
+fn parse_mcp(args: impl Iterator<Item = String>) -> Result<RunOptions, String> {
+    let options = parse_run(args).map_err(|err| err.replace("`run`", "`mcp`"))?;
+    if let Some((id, _)) = &options.single {
+        return Err(format!(
+            "`mcp` serves over stdio and takes no command id (`{id}`)"
+        ));
+    }
+    Ok(options)
 }
 
 fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunOptions, String> {

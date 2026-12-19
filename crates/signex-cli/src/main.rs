@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use signex_cli::cli::{self, Invocation, USAGE};
-use signex_cli::{agent_log, catalog, run};
+use signex_cli::{agent_log, catalog, mcp, run};
 
 /// A usage or boot error: the command line or the project is wrong.
 const EXIT_ERROR: u8 = 2;
@@ -44,6 +44,28 @@ fn main() -> ExitCode {
                 Ok(Err(error)) => fail(&error),
                 // The panic message is already on stderr (the default hook).
                 Err(_) => fail("the run stopped on an internal error (panic)"),
+            }
+        }
+        Ok(Invocation::Mcp(options)) => {
+            let spawned = std::thread::Builder::new()
+                .name("signex-cli-mcp".into())
+                .stack_size(RUN_STACK_BYTES)
+                .spawn(move || {
+                    mcp::serve(options, &mut io::stdin().lock(), &mut io::stdout().lock())
+                });
+            let joined = match spawned {
+                Ok(handle) => handle.join(),
+                Err(error) => return fail(&format!("starting the mcp thread: {error}")),
+            };
+            match joined {
+                Ok(Ok(report)) => {
+                    for line in &report.unwritten_lines {
+                        eprintln!("[signex-cli] {line}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Ok(Err(error)) => fail(&error),
+                Err(_) => fail("the mcp server stopped on an internal error (panic)"),
             }
         }
         Ok(Invocation::AgentLog(project, which)) => {

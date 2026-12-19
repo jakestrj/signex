@@ -22,7 +22,7 @@ use signex_app::keymap::capability::Capability;
 /// `--dry-run`: `request` with `dry_run=true`, or why it cannot be one: only a
 /// command with a `dry_run` operand can promise to change nothing. A read-only
 /// query and `open_document` (it opens a sheet, changes none) run as given.
-fn with_dry_run(mut request: Request, dry_run: bool) -> Result<Request, String> {
+pub(crate) fn with_dry_run(mut request: Request, dry_run: bool) -> Result<Request, String> {
     if !dry_run {
         return Ok(request);
     }
@@ -79,7 +79,7 @@ impl RunReport {
 }
 
 /// Where the commands of a run go.
-trait Runner {
+pub(crate) trait Runner {
     fn execute(&mut self, seq: u64, request: &Request, raw: &str) -> ResultLine;
     fn reject(&self, seq: u64, raw: &str, reason: String) -> ResultLine;
 }
@@ -110,6 +110,23 @@ pub fn run(
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<RunReport, String> {
+    with_runner(options, "signex-cli", |runner, opts| {
+        drive(runner, opts, input, out)
+    })
+}
+
+/// Boot either an attached or headless runner for `options`, pass it to
+/// `driver`, and tear down cleanly (closing headless journals and reporting
+/// unsaved/unwritten drafts). Shared by `run` (JSON Lines) and `mcp`
+/// (JSON-RPC 2.0 over stdio).
+pub(crate) fn with_runner<F>(
+    options: RunOptions,
+    client_name: &str,
+    driver: F,
+) -> Result<RunReport, String>
+where
+    F: FnOnce(&mut dyn Runner, &RunOptions) -> Result<RunReport, String>,
+{
     let project = canonical(&options.project)
         .map_err(|error| format!("{}: {error}", options.project.display()))?;
     let size = std::fs::metadata(&project)
@@ -160,21 +177,23 @@ pub fn run(
             // this program, its rights and the policy's mode to it so they
             // are recorded there.
             let connection = peer.connect()?;
-            let mut attached = Attached::new(connection, "signex-cli", policy, run_id, &project)?;
-            drive(&mut attached, &options, input, out)
+            let mut attached = Attached::new(connection, client_name, policy, run_id, &project)?;
+            driver(&mut attached, &options)
         }
-        Placement::Headless(_hold) => run_headless(project, policy, run_id, &options, input, out),
+        Placement::Headless(_hold) => run_headless(project, policy, run_id, &options, driver),
     }
 }
 
-fn run_headless(
+fn run_headless<F>(
     project: PathBuf,
     policy: Policy,
     run_id: String,
     options: &RunOptions,
-    input: &mut impl BufRead,
-    out: &mut impl Write,
-) -> Result<RunReport, String> {
+    driver: F,
+) -> Result<RunReport, String>
+where
+    F: FnOnce(&mut dyn Runner, &RunOptions) -> Result<RunReport, String>,
+{
     if let Err(error) = diagnostics::init_logging() {
         eprintln!("[signex-cli] logging was already set up: {error:#}");
     }
@@ -208,7 +227,7 @@ fn run_headless(
     // The session ends whether or not the drive did: its journals get their
     // end entry and the unsaved documents are named, then the drive's error
     // is the run's error.
-    let driven = drive(&mut session, options, input, out);
+    let driven = driver(&mut session, options);
     let finished = session.finish();
     let mut report = match driven {
         Ok(report) => report,
@@ -272,7 +291,7 @@ fn unwritten_lines_to_print(label: &str, lines: Vec<String>) -> Vec<String> {
 /// Read the commands (one, or a line each from `input`) and print one result
 /// line for each, stopping at the first that is not ok unless `--keep-going`.
 fn drive(
-    runner: &mut impl Runner,
+    runner: &mut dyn Runner,
     options: &RunOptions,
     input: &mut impl BufRead,
     out: &mut impl Write,

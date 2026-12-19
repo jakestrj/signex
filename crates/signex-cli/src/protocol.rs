@@ -26,15 +26,17 @@ struct Wire {
 pub fn parse_request(line: &str) -> Result<Request, String> {
     let wire: Wire =
         serde_json::from_str(line).map_err(|error| format!("malformed command line: {error}"))?;
-    let operands = wire
-        .args
+    request_from_map(wire.id, &wire.args)
+}
+
+/// Build a [`Request`] from an already-parsed command id and JSON argument map
+/// (used by both the JSON Lines wire format and the MCP server).
+pub fn request_from_map(id: String, args: &Map<String, Value>) -> Result<Request, String> {
+    let operands = args
         .iter()
         .map(|(name, value)| Ok((name.clone(), operand_text(name, value)?)))
         .collect::<Result<_, String>>()?;
-    Ok(Request {
-        id: wire.id,
-        operands,
-    })
+    Ok(Request { id, operands })
 }
 
 /// `signex-cli run <project> <id> --arg key=value`: the same request without

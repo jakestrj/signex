@@ -14,6 +14,7 @@ pub mod cli;
 pub mod confine;
 mod edits;
 pub mod input;
+pub mod mcp;
 pub mod policy;
 pub mod protocol;
 mod roots;
