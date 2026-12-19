@@ -7,12 +7,13 @@
 //! member tracks are then checked one by one, gaps between members
 //! included, by [`super::draft_fits`].
 
-use pcb_geom::route::{RouteWorld, Walk, bus_offsets, parallel_paths, walkaround};
+use pcb_geom::route::{NewCopper, RouteWorld, Walk, bus_offsets, parallel_paths, walkaround};
 use pcb_geom::{PointNm, Shape, collect_copper, layer_bit, mm_to_nm};
 use signex_types::format::pcb_layer_token;
 use signex_types::pcb::{PcbBoard, Point, Segment};
 use signex_types::pcb_layer::{CopperLayer, PcbLayer};
 use uuid::Uuid;
+
 
 use super::cover::{hold_board_covers, uncovered};
 use super::{RouteDraft, RouteRefusal, RouteRules, RoutedLeg, lattice_step, nm};
@@ -131,6 +132,10 @@ pub fn bus_leg_candidates(
         budget: rules.budget,
     };
     let mut found: Vec<Vec<PointNm>> = Vec::new();
+    let mut tried_one_step = false;
+    let stub_clear = |exit: PointNm| {
+        world.is_clear(&NewCopper::track(a, exit, walk.radius, walk.net, walk.layers))
+    };
     if let Some(path) = walkaround(&world, a, b, &walk) {
         // A centre line that leaves its start sideways runs its members
         // along each other's start copper: it leaves straight out first,
@@ -138,16 +143,28 @@ pub fn bus_leg_candidates(
         let path = match exit_step(members, a, b, walk.step)
             .filter(|_| leaves_sideways(&path, a, b, members))
         {
-            Some(exit) => walkaround(&world, exit, b, &walk)
-                .map(|rest| [vec![a], rest].concat())
-                .unwrap_or(path),
+            Some(exit) => {
+                tried_one_step = true;
+                if stub_clear(exit) {
+                    walkaround(&world, exit, b, &walk)
+                        .map(|rest| [vec![a], rest].concat())
+                        .unwrap_or(path)
+                } else {
+                    path
+                }
+            }
             None => path,
         };
         found.push(path);
     }
     for steps in 1..=EXIT_TRIES {
+        if steps == 1 && tried_one_step {
+            continue;
+        }
         let exit = exit_step(members, a, b, walk.step * steps);
-        if let Some(rest) = exit.and_then(|exit| walkaround(&world, exit, b, &walk)) {
+        if let Some(exit) = exit.filter(|&exit| stub_clear(exit))
+            && let Some(rest) = walkaround(&world, exit, b, &walk)
+        {
             found.push([vec![a], rest].concat());
         }
     }

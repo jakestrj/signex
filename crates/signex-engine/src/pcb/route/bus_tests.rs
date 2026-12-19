@@ -207,3 +207,40 @@ fn the_nearest_point_of_a_net_is_a_track_end_or_a_pad_centre() {
         "no copper of the net on that layer"
     );
 }
+
+#[test]
+fn bus_leg_candidates_skip_blocked_exit_stubs_and_dedup() {
+    // Place a net-3 pad clear of the start point (1.0, 0.0) but blocking the
+    // longer straight exit stubs (steps = 2, 3 at grid_mm = 0.5).
+    let board = stubs(vec![pad(1, 2.8, 0.0, (3, "C"))]);
+    let rules = DrcRules::for_board(&board, &[]).unwrap();
+    let clearance = |a: &CopperItem, b: &CopperItem| rules.clearance_between(a, b);
+    let route = RouteRules {
+        clearance: &clearance,
+        reach: rules.widest_clearance(),
+        corner: CornerRule::default(),
+        mode: RouteMode::Walkaround,
+        grid_mm: 0.5,
+        budget: SEARCH_BUDGET,
+    };
+    let from = bus_start(&members()).unwrap();
+    let to = Point::new(10.0, 0.0);
+    let candidates =
+        bus_leg_candidates(&board, &members(), from, to, &STYLE, &route).expect("candidates");
+    assert!(!candidates.is_empty());
+    // Every candidate is unique.
+    let mut seen = Vec::new();
+    for c in &candidates {
+        assert!(!seen.contains(c), "duplicate candidate: {c:?}");
+        seen.push(c.clone());
+    }
+    // Every candidate's member tracks keep clearance (no blocked exit stub leaked).
+    let all_fit = candidates.iter().all(|leg| {
+        let mut centre = vec![from];
+        centre.extend(leg.iter().copied());
+        bus_draft(&board, &members(), &centre, &STYLE, Uuid::now_v7)
+            .and_then(|draft| draft_fits(&board, &draft, &clearance, rules.widest_clearance()))
+            .is_ok()
+    });
+    assert!(all_fit, "expected every candidate to fit: {candidates:?}");
+}
