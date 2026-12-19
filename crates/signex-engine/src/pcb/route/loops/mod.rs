@@ -11,10 +11,11 @@
 
 mod chain;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use pcb_geom::{ItemRef, end_contacts, net_graph};
-use signex_types::pcb::PcbBoard;
+use signex_types::pcb::{PcbBoard, Segment};
+use uuid::Uuid;
 
 use super::RouteDraft;
 use crate::pcb::items::BoardItemId;
@@ -71,15 +72,17 @@ pub fn loop_removal_counted(
     if nets.contains(&0) || drafted != nets {
         return (Vec::new(), work);
     }
-    // The one board-as-it-will-be builder (#3498): a glossed draft's merged
-    // tracks are gone from it, its kept tracks at their new place.
-    let after = draft.applied_to(board);
     let items: BTreeSet<ItemRef> = route_items(draft).collect();
-    // Two pad or via ends per net, or nothing to do: read before the graph.
-    let two_ends = |net: &u32| end_contacts(&after, *net, &items).len() == 2;
+    // Two pad or via ends per net, or nothing to do: probe only the route's
+    // own tracks and the route nets' pads/vias before cloning the full board.
+    let probe = end_probe(board, draft, &nets);
+    let two_ends = |net: &u32| end_contacts(&probe, *net, &items).len() == 2;
     if !nets.iter().all(two_ends) {
         return (Vec::new(), work);
     }
+    // The one board-as-it-will-be builder (#3498): a glossed draft's merged
+    // tracks are gone from it, its kept tracks at their new place.
+    let after = draft.applied_to(board);
     let Some(graph) = net_graph(&after, &nets) else {
         return (Vec::new(), work);
     };
@@ -111,6 +114,73 @@ pub fn loop_removal_counted(
         return (Vec::new(), work);
     }
     (ids.into_iter().collect(), work)
+}
+
+/// A slim board holding only what `end_contacts` reads for `nets` and
+/// `draft`: pads and vias of `nets`, `draft`'s tracks and vias, and any
+/// covered board tracks (with `shoved`/`glossed_away` applied). Avoids
+/// cloning unrelated footprints, tracks, arcs, zones, graphics and texts
+/// when the two-ends check bails out.
+fn end_probe(board: &PcbBoard, draft: &RouteDraft, nets: &BTreeSet<u32>) -> PcbBoard {
+    let away: HashSet<Uuid> = draft.glossed_away.iter().copied().collect();
+    let shoved_by_id: HashMap<Uuid, &Segment> =
+        draft.shoved.iter().map(|s| (s.uuid, s)).collect();
+    let cover_ids: HashSet<Uuid> = draft.covers.iter().map(|s| s.uuid).collect();
+    let mut segments: Vec<Segment> = Vec::with_capacity(draft.tracks.len() + cover_ids.len());
+    if !cover_ids.is_empty() {
+        for seg in &board.segments {
+            if cover_ids.contains(&seg.uuid) && !away.contains(&seg.uuid) {
+                let effective = shoved_by_id.get(&seg.uuid).copied().unwrap_or(seg);
+                segments.push(effective.clone());
+            }
+        }
+    }
+    segments.extend(draft.tracks.iter().cloned());
+    let mut vias: Vec<_> = board
+        .vias
+        .iter()
+        .filter(|v| nets.contains(&v.net))
+        .cloned()
+        .collect();
+    vias.extend(draft.vias.iter().cloned());
+    let footprints = board
+        .footprints
+        .iter()
+        .filter(|fp| fp.pads.iter().any(|p| nets.contains(&p.net_number())))
+        .cloned()
+        .collect();
+    let free_pads = board
+        .free
+        .pads
+        .iter()
+        .filter(|p| nets.contains(&p.net_number()))
+        .cloned()
+        .collect();
+    PcbBoard {
+        uuid: board.uuid,
+        version: board.version,
+        generator: String::new(),
+        thickness: board.thickness,
+        outline: Vec::new(),
+        layers: board.layers.clone(),
+        setup: None,
+        nets: Vec::new(),
+        footprints,
+        segments,
+        vias,
+        zones: Vec::new(),
+        graphics: Vec::new(),
+        texts: Vec::new(),
+        free: signex_types::pcb_free::FreePrimitives {
+            pads: free_pads,
+            ..Default::default()
+        },
+        sketch: None,
+        options: Default::default(),
+        stackup: board.stackup.clone(),
+        rooms: Vec::new(),
+        unknown: Default::default(),
+    }
 }
 
 /// The route's own copper: its tracks and vias, and the board tracks it
