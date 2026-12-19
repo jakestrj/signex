@@ -34,3 +34,10 @@ fn bumps_that_do_not_fit_are_refused() {
     assert_eq!(accordion(a, b, 10, nm(1.0), nm(1.0), true), None);
     assert_eq!(accordion(a, a, 1, nm(1.0), nm(1.0), true), None);
 }
+
+#[test]
+fn accordion_refuses_zero_or_negative_height() {
+    let (a, b) = (at(0.0, 0.0), at(20.0, 0.0));
+    assert_eq!(accordion(a, b, 2, 0, nm(1.0), true), None);
+    assert_eq!(accordion(a, b, 2, -nm(1.0), nm(1.0), true), None);
+}

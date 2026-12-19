@@ -29,7 +29,10 @@ pub fn accordion(
 ) -> Option<Vec<PointNm>> {
     let axis = b.minus(a);
     let length = (axis.x as f64).hypot(axis.y as f64);
-    if axis == PointNm::ORIGIN || bumps == 0 || bumps > accordion_room(length.floor() as i64, pitch)
+    if axis == PointNm::ORIGIN
+        || bumps == 0
+        || height <= 0
+        || bumps > accordion_room(length.floor() as i64, pitch)
     {
         return None;
     }
