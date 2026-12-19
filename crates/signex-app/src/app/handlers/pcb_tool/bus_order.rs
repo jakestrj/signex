@@ -96,8 +96,11 @@ pub(super) fn plan_bus(
         nets: &nets,
         layer,
         width_mm: TrackStyle::starting_at(board, start, layer).width_mm,
-        // A route from operands sets no page override (#3497).
-        overrides: Default::default(),
+        overrides: super::RouteOverrides {
+            width_mm: order.width_mm,
+            gap_mm: order.gap_mm,
+            ..Default::default()
+        },
     };
     let style = bus_style(board, classes, rules, &ask);
     // Leg by leg, as the clicks plan them (`fit_bus_leg`, #3495).
@@ -131,6 +134,7 @@ pub(super) fn plan_bus(
         layer,
         width_mm: style.width_mm,
         nets,
+        stopped_at: None,
         revision: 0,
     })
 }

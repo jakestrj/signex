@@ -409,7 +409,7 @@ fn operands_the_board_cannot_take_are_refused_with_the_reason() {
         (
             "place_board_route",
             route(&["mode=fly"]),
-            "`mode` is walkaround or shove",
+            "`mode` is ignore, walkaround, shove or stop",
         ),
         (
             "place_board_route",
@@ -635,4 +635,43 @@ fn a_pair_bends_alike_at_45_degrees_by_click_and_operands() {
     let dir = tempfile::tempdir().unwrap();
     let (app, path) = route_off_layer_pair_by_operands(dir.path());
     assert_eq!(copper(&app, &path), copper(&clicked, &clicked_path));
+}
+
+#[test]
+fn route_order_accepts_ignore_and_stop_modes_and_reports_metrics() {
+    let blocker = vec![pad(3, 5.0, 0.0, (2, "B"))];
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = open(dir.path(), around_board(blocker.clone(), vec![]));
+    let stop_answer = answered(headless(
+        &mut app,
+        "place_board_route",
+        &[
+            document(&path),
+            "start=P1.1".into(),
+            "end=P2.1".into(),
+            "mode=stop".into(),
+            "dry_run=true".into(),
+        ],
+    ));
+    assert_eq!(stop_answer["mode"], "stop_at_obstacle");
+    assert!(stop_answer["corner"].is_string());
+    assert!(stop_answer["length_mm"].as_f64().unwrap() > 0.0);
+    assert!(stop_answer["direct_distance_mm"].as_f64().unwrap() > 0.0);
+    assert!(stop_answer["stopped_at"].is_array(), "{stop_answer}");
+
+    let ignore_answer = answered(headless(
+        &mut app,
+        "place_board_route",
+        &[
+            document(&path),
+            "start=P1.1".into(),
+            "end=P2.1".into(),
+            "mode=ignore".into(),
+            "dry_run=true".into(),
+        ],
+    ));
+    assert_eq!(ignore_answer["mode"], "ignore_obstacles");
+    assert!(ignore_answer["stopped_at"].is_null(), "{ignore_answer}");
+    assert!(ignore_answer["detour_ratio"].as_f64().unwrap() >= 0.99);
+    assert!(ignore_answer["pushed_details"].is_array());
 }

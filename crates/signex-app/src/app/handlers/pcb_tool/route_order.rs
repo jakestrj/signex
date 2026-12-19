@@ -27,7 +27,7 @@ use signex_types::pcb_layer::CopperLayer;
 use signex_types::pcb_stack::board_copper_layers;
 use uuid::Uuid;
 
-use super::route_end::with_end_via;
+use super::route_end::with_end_via_unless_stopped;
 use super::route_gloss::{
     GlossInputs, checked_route_gloss, first_and_last, glosses, moved_by_gloss,
 };
@@ -46,6 +46,8 @@ pub(crate) struct RouteOrder {
     pub points: Vec<Point>,
     pub layer: Option<CopperLayer>,
     pub width_mm: Option<f64>,
+    /// Differential pair / bus copper gap override (mm).
+    pub gap_mm: Option<f64>,
     /// The route's net, or either net of a pair.
     pub net: Option<u32>,
     /// A Multi-Route's nets.
@@ -81,6 +83,8 @@ pub(crate) struct RouteMade {
     pub layer: CopperLayer,
     pub width_mm: f64,
     pub nets: Vec<u32>,
+    /// Where a `StopAtObstacle` leg halted short of the requested point.
+    pub stopped_at: Option<Point>,
     /// The board revision after the step; before it, for a dry run.
     pub revision: u64,
 }
@@ -335,6 +339,7 @@ fn plan_single(
         undo_stack: Vec::new(),
     };
     let mut joined = Vec::new();
+    let mut stopped_at = None;
     let mut anchor = start;
     for &to in rest {
         if style.net == 0 && !net_set {
@@ -368,12 +373,22 @@ fn plan_single(
             }],
             _ => {
                 let (legs, pad) = router_leg(board, &router, (anchor, to), &mut style, via, order)?;
-                joined.extend(pad.map(|pad| (pad, style.net)));
+                let leg_stopped = legs.first().and_then(|l| l.stopped_at);
+                if leg_stopped.is_none() {
+                    joined.extend(pad.map(|pad| (pad, style.net)));
+                } else {
+                    stopped_at = leg_stopped;
+                }
                 legs
             }
         };
+        let leg_stopped = legs.first().and_then(|l| l.stopped_at);
         for leg in legs {
             router.add_leg(leg);
+        }
+        if let Some(at) = leg_stopped {
+            stopped_at = Some(at);
+            break;
         }
         anchor = to;
     }
@@ -383,6 +398,7 @@ fn plan_single(
         layer,
         width_mm: style.width_mm,
         nets: vec![style.net],
+        stopped_at,
         revision: 0,
     })
 }
@@ -451,7 +467,7 @@ fn router_leg(
     };
     let modes = (order.corner, order.mode, SEARCH_BUDGET);
     let legs = route_on(board, router, leg, modes, Uuid::now_v7)
-        .and_then(|leg| with_end_via(board, router, leg, end, order.corner))
+        .and_then(|leg| with_end_via_unless_stopped(board, router, leg, end, order.corner))
         .map_err(|refusal| Translatable::new(refusal_line(refusal)))?;
     Ok((legs, joins))
 }

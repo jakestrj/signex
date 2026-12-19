@@ -143,6 +143,9 @@ fn route_order(
     let width_mm = (text(args, "width").map(|value| length("width", value)))
         .transpose()
         .map_err(refuse)?;
+    let gap_mm = (text(args, "gap").map(|value| length("gap", value)))
+        .transpose()
+        .map_err(refuse)?;
     let net = (text(args, "net").map(|name| net_number(board, name)))
         .transpose()
         .map_err(refuse)?;
@@ -167,6 +170,7 @@ fn route_order(
         points,
         layer,
         width_mm,
+        gap_mm,
         net,
         nets,
         corner,
@@ -384,9 +388,12 @@ pub(super) fn corner_rule(name: &str) -> Result<CornerRule, Translatable> {
 }
 
 fn route_mode(name: &str) -> Result<RouteMode, Translatable> {
-    match name.trim() {
+    let token = name.trim();
+    match token.to_ascii_lowercase().as_str() {
+        "ignore" | "ignore_obstacles" => Ok(RouteMode::IgnoreObstacles),
         "walkaround" => Ok(RouteMode::Walkaround),
-        "shove" => Ok(RouteMode::Shove),
+        "shove" | "push" | "push_and_shove" => Ok(RouteMode::Shove),
+        "stop" | "stop_at_obstacle" => Ok(RouteMode::StopAtObstacle),
         _ => Err(Translatable::new(ids::PCB_ROUTE_ORDER_MODE)),
     }
 }
@@ -430,16 +437,30 @@ fn via_json(board: &PcbBoard, via: &Via) -> Value {
 /// What a route made, as `docs/CLI.md` "Routing a board" lists it.
 fn route_answer(board: &PcbBoard, path: &Path, order: &RouteOrder, made: &RouteMade) -> Value {
     let draft = &made.draft;
+    let length_mm = pcb_geom::tracks_length_mm(draft.tracks.iter()).unwrap_or(0.0);
+    let direct_distance_mm = match (order.points.first(), order.points.last()) {
+        (Some(a), Some(b)) => (b.x - a.x).hypot(b.y - a.y),
+        _ => 0.0,
+    };
+    let detour_ratio = (direct_distance_mm > 1e-6).then_some(length_mm / direct_distance_mm);
+    let stopped_at = made.stopped_at.map(|p| user_point(board, p));
     json!({
         "document": path.display().to_string(),
         "dry_run": order.dry_run,
         "revision": made.revision,
+        "mode": order.mode.token(),
+        "corner": order.corner.mode.token(),
         "layer": pcb_layer_token(PcbLayer::Copper(made.layer)),
         "width_mm": made.width_mm,
+        "length_mm": length_mm,
+        "direct_distance_mm": direct_distance_mm,
+        "detour_ratio": detour_ratio,
+        "stopped_at": stopped_at,
         "nets": made.nets.iter().map(|net| net_value(board, *net)).collect::<Vec<_>>(),
         "tracks": draft.tracks.iter().map(|t| track_json(board, t)).collect::<Vec<_>>(),
         "vias": draft.vias.iter().map(|v| via_json(board, v)).collect::<Vec<_>>(),
         "pushed": draft.shoved.iter().map(|t| t.uuid.to_string()).collect::<Vec<_>>(),
+        "pushed_details": draft.shoved.iter().map(|t| track_json(board, t)).collect::<Vec<_>>(),
         "joined_pads": made.joined.iter().map(|(pad, net)| json!({
             "pad": pad.label(),
             "net": net_value(board, *net),
