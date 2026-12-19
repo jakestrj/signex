@@ -4,7 +4,7 @@
 //! from the centre line through a bend; a bend too sharp for that is
 //! refused rather than drawn with a spike.
 
-use crate::units::PointNm;
+use crate::units::{MAX_ABS_NM, PointNm};
 
 /// The longest a mitred corner may reach, in offsets: a turn of about 151°.
 const MAX_MITER: f64 = 4.0;
@@ -25,7 +25,8 @@ pub fn offset_path(path: &[PointNm], distance: i64) -> Option<Vec<PointNm>> {
     let normals: Vec<(f64, f64)> = points.windows(2).map(|w| left_normal(w[0], w[1])).collect();
     let last = points.len() - 1;
     let d = distance as f64;
-    points
+    let max = MAX_ABS_NM as f64;
+    let offset: Vec<PointNm> = points
         .iter()
         .enumerate()
         .map(|(i, &p)| {
@@ -36,10 +37,21 @@ pub fn offset_path(path: &[PointNm], distance: i64) -> Option<Vec<PointNm>> {
             };
             let x = p.x as f64 + d * nx;
             let y = p.y as f64 + d * ny;
-            (x.is_finite() && y.is_finite())
-                .then(|| PointNm::new(x.round() as i64, y.round() as i64))
+            if !x.is_finite() || !y.is_finite() || x.abs() > max || y.abs() > max {
+                return None;
+            }
+            let (rx, ry) = (x.round() as i64, y.round() as i64);
+            (rx.unsigned_abs() <= MAX_ABS_NM.unsigned_abs()
+                && ry.unsigned_abs() <= MAX_ABS_NM.unsigned_abs())
+            .then_some(PointNm::new(rx, ry))
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    // Reject collapsed or inverted legs caused by tight inside corners.
+    let kept_direction = points
+        .windows(2)
+        .zip(offset.windows(2))
+        .all(|(orig, off)| off[1].minus(off[0]).dot(orig[1].minus(orig[0])) > 0);
+    kept_direction.then_some(offset)
 }
 
 /// `path` moved by each of `offsets` (left positive): the members of a
@@ -51,12 +63,22 @@ pub fn parallel_paths(path: &[PointNm], offsets: &[i64]) -> Option<Vec<Vec<Point
         .collect()
 }
 
-/// The offsets of `count` members `pitch` nm apart, centred on the path,
-/// leftmost first.
+/// The offsets of `count` members at least `pitch` nm apart, centred on the
+/// path, leftmost first. Odd pitches with even member counts round half away
+/// from zero to stay symmetric without dropping below `pitch`.
 pub fn bus_offsets(count: usize, pitch: i64) -> Vec<i64> {
-    let count = i64::try_from(count).unwrap_or(0);
+    let count = i128::try_from(count).unwrap_or(0);
+    let pitch = i128::from(pitch);
     (0..count)
-        .map(|k| (count - 1 - 2 * k) * pitch / 2)
+        .map(|k| {
+            let num = (count - 1 - 2 * k) * pitch;
+            let rounded = if num >= 0 {
+                (num + 1) / 2
+            } else {
+                (num - 1) / 2
+            };
+            rounded as i64
+        })
         .collect()
 }
 

@@ -72,3 +72,37 @@ fn bus_offsets_are_centred_and_a_pitch_apart() {
     let ys: Vec<i64> = members.iter().map(|m| m[0].y).collect();
     assert_eq!(ys, vec![nm(1.0), 0, -nm(1.0)], "leftmost first");
 }
+
+#[test]
+fn offset_path_refuses_collapsed_inside_corner() {
+    // Short middle leg (0.5 mm) between two left 90° turns: offsetting left by
+    // 1.0 mm pushes both inside corners past each other and inverts the leg.
+    let u_turn = [at(0.0, 0.0), at(5.0, 0.0), at(5.0, 0.5), at(0.0, 0.5)];
+    assert_eq!(offset_path(&u_turn, nm(1.0)), None);
+    // Exact collapse (0.5 mm middle leg, 0.25 mm left offset => zero length).
+    assert_eq!(offset_path(&u_turn, nm(0.25)), None);
+    // Smaller offset keeps the middle leg positive.
+    assert!(offset_path(&u_turn, nm(0.2)).is_some());
+}
+
+#[test]
+fn offset_path_refuses_coordinates_past_max_abs_nm() {
+    let lim = crate::units::MAX_ABS_NM;
+    let edge = [PointNm::new(0, lim), PointNm::new(nm(10.0), lim)];
+    assert_eq!(offset_path(&edge, 1), None);
+    assert!(offset_path(&edge, -1).is_some());
+}
+
+#[test]
+fn bus_offsets_odd_pitch_keeps_symmetry_and_minimum_gap() {
+    let two = bus_offsets(2, 250_001);
+    assert_eq!(two, vec![125_001, -125_001]);
+    assert!(two[0] - two[1] >= 250_001);
+
+    let four = bus_offsets(4, 250_001);
+    assert_eq!(four[0], -four[3]);
+    assert_eq!(four[1], -four[2]);
+    for pair in four.windows(2) {
+        assert!(pair[0] - pair[1] >= 250_001, "{four:?}");
+    }
+}
