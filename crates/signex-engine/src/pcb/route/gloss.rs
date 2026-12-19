@@ -10,7 +10,7 @@
 //! as before; the unchecked `gloss_draft` stays private to it. Rules and limits: `docs/PCB_TOOLS.md`, "Gloss
 //! while routing"; the decisions, `docs/DECISIONS.md` (2026-12-04, #3498).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use pcb_geom::{
     GlossDirections, GlossRules, Glossed, PointNm, StrictGloss, ZoneFills, gloss_with,
@@ -154,7 +154,12 @@ pub fn gloss_limits(
 /// keepouts, the board edge, no lost or new contact of a net). `None` when
 /// nothing is glossed: every effort off, a leg laid through obstacles, or
 /// no corner to cut. Private: every caller lands through [`checked_gloss`].
-fn gloss_draft(board: &PcbBoard, draft: &RouteDraft, ask: &GlossAsk) -> Option<RouteDraft> {
+fn gloss_draft(
+    board: &PcbBoard,
+    draft: &RouteDraft,
+    ask: &GlossAsk,
+    shoved_chains: &[BTreeSet<Uuid>],
+) -> Option<RouteDraft> {
     let (efforts, excluded) = gloss_limits(board, draft, ask);
     if draft.through_obstacles || efforts.is_off() || draft.tracks.is_empty() {
         return None;
@@ -175,7 +180,7 @@ fn gloss_draft(board: &PcbBoard, draft: &RouteDraft, ask: &GlossAsk) -> Option<R
             .filter(|t| !t.locked && !excluded.contains(&t.net))
             .map(|t| t.uuid)
             .collect();
-        let laid = pushed_rules(draft);
+        let laid = pushed_rules(draft, shoved_chains);
         let rules = gloss_rules(efforts.pushed, ask, &laid, &pinned, &draft.shoved);
         let glossed = gloss_with(&working, &selected, gap, &rules);
         apply(&mut out.shoved, &glossed);
@@ -213,7 +218,8 @@ pub fn checked_gloss_with_fills(
     reach: i64,
     board_fills: Option<&ZoneFills>,
 ) -> Option<RouteDraft> {
-    let glossed = gloss_draft(board, draft, ask)?;
+    let shoved_chains = pushed_chains(draft);
+    let glossed = gloss_draft(board, draft, ask, &shoved_chains)?;
     let kept = |id: &Uuid| {
         glossed
             .shoved
@@ -228,8 +234,9 @@ pub fn checked_gloss_with_fills(
     draft_fits(board, &glossed, clearance, reach).ok()?;
     let before = draft.applied_to(board);
     let after = glossed.applied_to(board);
-    let nets = touched_nets(board, draft, &glossed);
-    let (draft_layers, gloss_layers) = changed_layers(draft, &glossed);
+    let moved = moved_tracks(draft, &glossed);
+    let nets = touched_nets(board, draft, &moved);
+    let (draft_layers, gloss_layers) = changed_layers(draft, &glossed, &moved);
     if !islands_match_with_fills(
         &before,
         &after,
@@ -240,7 +247,36 @@ pub fn checked_gloss_with_fills(
     ) {
         return None;
     }
-    keeps_pushed_lengths(board, draft, &glossed, &after).then_some(glossed)
+    keeps_pushed_lengths(board, draft, &glossed, &after, &shoved_chains).then_some(glossed)
+}
+
+/// Tracks present with different geometry (or added/removed) between `draft`
+/// and `glossed`, paired with their layer bitmask.
+fn moved_tracks<'a>(draft: &'a RouteDraft, glossed: &'a RouteDraft) -> Vec<(&'a Segment, u32)> {
+    let before_map: HashMap<Uuid, &Segment> = draft
+        .tracks
+        .iter()
+        .chain(&draft.shoved)
+        .map(|t| (t.uuid, t))
+        .collect();
+    let after_map: HashMap<Uuid, &Segment> = glossed
+        .tracks
+        .iter()
+        .chain(&glossed.shoved)
+        .map(|t| (t.uuid, t))
+        .collect();
+    let mut moved = Vec::new();
+    for (&id, &t) in &before_map {
+        if after_map.get(&id).copied() != Some(t) {
+            moved.push((t, layer_mask(std::iter::once(t.layer.as_str()))));
+        }
+    }
+    for (&id, &t) in &after_map {
+        if before_map.get(&id).copied() != Some(t) {
+            moved.push((t, layer_mask(std::iter::once(t.layer.as_str()))));
+        }
+    }
+    moved
 }
 
 /// `(draft_layers, gloss_layers)`:
@@ -248,7 +284,11 @@ pub fn checked_gloss_with_fills(
 ///   `glossed` (layers outside this mask are identical to `board`).
 /// - `gloss_layers`: copper layers where `draft` and `glossed` differ (layers
 ///   outside this mask are identical between `before` and `after`).
-fn changed_layers(draft: &RouteDraft, glossed: &RouteDraft) -> (u32, u32) {
+fn changed_layers(
+    draft: &RouteDraft,
+    glossed: &RouteDraft,
+    moved: &[(&Segment, u32)],
+) -> (u32, u32) {
     let track_bit = |t: &Segment| layer_mask(std::iter::once(t.layer.as_str()));
     let draft_layers = draft
         .tracks
@@ -263,13 +303,7 @@ fn changed_layers(draft: &RouteDraft, glossed: &RouteDraft) -> (u32, u32) {
             .iter()
             .chain(&glossed.vias)
             .fold(0u32, |m, v| m | via_layers(v));
-    let before_tracks: Vec<&Segment> = draft.tracks.iter().chain(&draft.shoved).collect();
-    let after_tracks: Vec<&Segment> = glossed.tracks.iter().chain(&glossed.shoved).collect();
-    let gloss_layers = before_tracks
-        .iter()
-        .filter(|t| !after_tracks.contains(t))
-        .chain(after_tracks.iter().filter(|t| !before_tracks.contains(t)))
-        .fold(0u32, |m, t| m | track_bit(t));
+    let gloss_layers = moved.iter().fold(0u32, |m, &(_, mask)| m | mask);
     (draft_layers, gloss_layers)
 }
 
@@ -329,17 +363,9 @@ fn apply(tracks: &mut Vec<Segment>, glossed: &Glossed) {
 /// tracks', and those of the pours on the same copper layer whose outline
 /// comes near a track moved by gloss (old or new place): within its box grown
 /// by half its width, the widest pour clearance and a millimetre more.
-fn touched_nets(board: &PcbBoard, draft: &RouteDraft, glossed: &RouteDraft) -> BTreeSet<u32> {
+fn touched_nets(board: &PcbBoard, draft: &RouteDraft, moved: &[(&Segment, u32)]) -> BTreeSet<u32> {
     let mut nets: BTreeSet<u32> = (draft.tracks.iter().chain(&draft.shoved))
         .map(|t| t.net)
-        .collect();
-    let before_tracks: Vec<&Segment> = draft.tracks.iter().chain(&draft.shoved).collect();
-    let after_tracks: Vec<&Segment> = glossed.tracks.iter().chain(&glossed.shoved).collect();
-    let moved: Vec<(&Segment, u32)> = before_tracks
-        .iter()
-        .filter(|t| !after_tracks.contains(t))
-        .chain(after_tracks.iter().filter(|t| !before_tracks.contains(t)))
-        .map(|&t| (t, layer_mask(std::iter::once(t.layer.as_str()))))
         .collect();
     let reach = 1.0 + board.zones.iter().map(|z| z.clearance).fold(0.0, f64::max);
     let reaches = |zone: &[Point], zone_layers: u32| {
@@ -387,9 +413,12 @@ fn keeps_pushed_lengths(
     draft: &RouteDraft,
     glossed: &RouteDraft,
     after: &PcbBoard,
+    shoved_chains: &[BTreeSet<Uuid>],
 ) -> bool {
+    let after_shoved: HashMap<Uuid, &Segment> =
+        glossed.shoved.iter().map(|t| (t.uuid, t)).collect();
     let changed: BTreeSet<u32> = (draft.shoved.iter())
-        .filter(|t| !glossed.shoved.contains(t))
+        .filter(|t| after_shoved.get(&t.uuid).copied() != Some(t))
         .map(|t| t.net)
         .collect();
     for &net in &changed {
@@ -403,13 +432,23 @@ fn keeps_pushed_lengths(
             return false;
         }
     }
-    for chain in pushed_chains(draft, &changed) {
-        let was: Option<f64> = (draft.shoved_from.iter())
-            .filter(|t| chain.contains(&t.uuid))
+    let from_by_id: HashMap<Uuid, &Segment> =
+        draft.shoved_from.iter().map(|t| (t.uuid, t)).collect();
+    for chain in shoved_chains {
+        let chain_net = chain
+            .iter()
+            .find_map(|id| from_by_id.get(id).map(|t| t.net));
+        if !chain_net.is_some_and(|net| changed.contains(&net)) {
+            continue;
+        }
+        let was: Option<f64> = chain
+            .iter()
+            .filter_map(|id| from_by_id.get(id).copied())
             .map(track_length_mm)
             .sum();
-        let now: Option<f64> = (glossed.shoved.iter())
-            .filter(|t| chain.contains(&t.uuid))
+        let now: Option<f64> = chain
+            .iter()
+            .filter_map(|id| after_shoved.get(id).copied())
             .map(track_length_mm)
             .sum();
         match (was, now) {
@@ -428,18 +467,20 @@ const LENGTH_SLACK_MM: f64 = 1e-6;
 /// direction any track of its chain ran in before the push (an axis: 90°;
 /// a diagonal, exactly in nm: 45°; else any angle). A pushed track with no
 /// place before the push, or one that cannot be read, keeps 90°.
-fn pushed_rules(draft: &RouteDraft) -> BTreeMap<Uuid, CornerMode> {
-    let nets: BTreeSet<u32> = draft.shoved_from.iter().map(|t| t.net).collect();
+fn pushed_rules(draft: &RouteDraft, shoved_chains: &[BTreeSet<Uuid>]) -> BTreeMap<Uuid, CornerMode> {
     let mut rules: BTreeMap<Uuid, CornerMode> = (draft.shoved.iter())
         .map(|t| (t.uuid, CornerMode::Ortho90))
         .collect();
-    for chain in pushed_chains(draft, &nets) {
-        let rule = (draft.shoved_from.iter())
-            .filter(|t| chain.contains(&t.uuid))
+    let from_by_id: HashMap<Uuid, &Segment> =
+        draft.shoved_from.iter().map(|t| (t.uuid, t)).collect();
+    for chain in shoved_chains {
+        let rule = chain
+            .iter()
+            .filter_map(|id| from_by_id.get(id).copied())
             .map(laid_direction)
             .max_by_key(|&mode| looseness(mode))
             .unwrap_or(CornerMode::Ortho90);
-        for uuid in chain {
+        for &uuid in chain {
             rules.insert(uuid, rule);
         }
     }
@@ -475,29 +516,44 @@ fn looseness(mode: CornerMode) -> u8 {
     }
 }
 
-/// The chains of pushed tracks of `nets`, as they were before the route:
-/// tracks of one net and layer joined end to end.
-fn pushed_chains(draft: &RouteDraft, nets: &BTreeSet<u32>) -> Vec<BTreeSet<Uuid>> {
-    let tracks: Vec<&Segment> = (draft.shoved_from.iter())
-        .filter(|t| nets.contains(&t.net))
-        .collect();
+/// The chains of pushed tracks, as they were before the route: tracks of
+/// one net and layer joined end to end.
+fn pushed_chains(draft: &RouteDraft) -> Vec<BTreeSet<Uuid>> {
+    let tracks = &draft.shoved_from;
     let mut chain_of: Vec<usize> = (0..tracks.len()).collect();
-    fn root(chain_of: &mut [usize], mut i: usize) -> usize {
-        while chain_of[i] != i {
-            i = chain_of[i];
+    let mut rank: Vec<usize> = vec![0; tracks.len()];
+    fn root(chain_of: &mut [usize], i: usize) -> usize {
+        if chain_of[i] != i {
+            chain_of[i] = root(chain_of, chain_of[i]);
         }
-        i
+        chain_of[i]
     }
-    for i in 0..tracks.len() {
-        for j in i + 1..tracks.len() {
-            let (a, b) = (tracks[i], tracks[j]);
-            let ends = [a.start, a.end];
-            let meet = a.net == b.net
-                && a.layer == b.layer
-                && (ends.contains(&b.start) || ends.contains(&b.end));
-            if meet {
-                let (ri, rj) = (root(&mut chain_of, i), root(&mut chain_of, j));
-                chain_of[rj] = ri;
+    fn unite(chain_of: &mut [usize], rank: &mut [usize], a: usize, b: usize) {
+        let (ra, rb) = (root(chain_of, a), root(chain_of, b));
+        if ra == rb {
+            return;
+        }
+        match rank[ra].cmp(&rank[rb]) {
+            std::cmp::Ordering::Less => chain_of[ra] = rb,
+            std::cmp::Ordering::Greater => chain_of[rb] = ra,
+            std::cmp::Ordering::Equal => {
+                chain_of[rb] = ra;
+                rank[ra] += 1;
+            }
+        }
+    }
+    let canon = |v: f64| if v == 0.0 { 0.0_f64.to_bits() } else { v.to_bits() };
+    let mut by_end: HashMap<(u32, &str, u64, u64), usize> = HashMap::new();
+    for (i, track) in tracks.iter().enumerate() {
+        for p in [track.start, track.end] {
+            if p.x.is_nan() || p.y.is_nan() {
+                continue;
+            }
+            let key = (track.net, track.layer.as_str(), canon(p.x), canon(p.y));
+            if let Some(&other) = by_end.get(&key) {
+                unite(&mut chain_of, &mut rank, other, i);
+            } else {
+                by_end.insert(key, i);
             }
         }
     }
