@@ -237,13 +237,30 @@ impl RouteDraft {
     /// tracks gloss merged away gone, the route's tracks and vias added.
     pub fn applied_to(&self, board: &PcbBoard) -> PcbBoard {
         let mut out = board.clone();
-        for moved in &self.shoved {
-            if let Some(track) = out.segments.iter_mut().find(|t| t.uuid == moved.uuid) {
-                *track = moved.clone();
+        if self.shoved.len() + self.glossed_away.len() > 8 {
+            let shoved_by_id: HashMap<Uuid, &Segment> =
+                self.shoved.iter().map(|m| (m.uuid, m)).collect();
+            let away: HashSet<Uuid> = self.glossed_away.iter().copied().collect();
+            out.segments.retain_mut(|track| {
+                if away.contains(&track.uuid) {
+                    return false;
+                }
+                if let Some(moved) = shoved_by_id.get(&track.uuid) {
+                    *track = (*moved).clone();
+                }
+                true
+            });
+        } else {
+            for moved in &self.shoved {
+                if let Some(track) = out.segments.iter_mut().find(|t| t.uuid == moved.uuid) {
+                    *track = moved.clone();
+                }
+            }
+            if !self.glossed_away.is_empty() {
+                out.segments
+                    .retain(|t| !self.glossed_away.contains(&t.uuid));
             }
         }
-        out.segments
-            .retain(|t| !self.glossed_away.contains(&t.uuid));
         out.segments.extend(self.tracks.iter().cloned());
         out.vias.extend(self.vias.iter().cloned());
         out
