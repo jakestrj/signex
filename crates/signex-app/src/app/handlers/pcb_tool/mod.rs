@@ -65,6 +65,7 @@ pub use route_page::{
     RoutingPrefs,
 };
 pub use router::RouterState;
+pub(crate) use router::rule_via as rule_via_clamped;
 
 #[cfg(test)]
 mod area_form_tests;

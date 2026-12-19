@@ -67,7 +67,8 @@ impl Signex {
         };
 
         let net_num = session.route.map(|s| s.net).unwrap_or(0);
-        let net_label = if let Some(bus) = session.router.as_ref().and_then(|rt| rt.bus.as_ref()) {
+        let bus = session.router.as_ref().and_then(|rt| rt.bus.as_ref());
+        let net_label = if let Some(bus) = bus {
             if session.tool == BoardPlaceTool::DiffPairRouting && bus.members.len() == 2 {
                 let p = net_name_of(board, bus.members[0].net);
                 let n = net_name_of(board, bus.members[1].net);
@@ -91,19 +92,25 @@ impl Signex {
             .unwrap_or(signex_types::pcb::PCB_DEFAULT_TRACE_WIDTH_MM);
         let width_src = if page.overrides.width_mm.is_some() {
             "Ovr"
+        } else if defaults.track_width_mm.is_some() {
+            "Form"
         } else {
             "Rule"
         };
-        let via_d = page
-            .overrides
-            .via_diameter_mm
-            .or(defaults.via_diameter_mm)
-            .unwrap_or(signex_types::pcb::PCB_DEFAULT_VIA_DIAMETER_MM);
-        let via_drill = page
-            .overrides
-            .via_hole_mm
-            .or(defaults.via_hole_mm)
-            .unwrap_or(signex_types::pcb::PCB_DEFAULT_VIA_DRILL_MM);
+        let mut via = defaults.via(board, uuid::Uuid::nil(), signex_types::pcb::Point::new(0.0, 0.0));
+        via.net = net_num;
+        let target_layer = session
+            .pending_via
+            .map_or(active_copper, |pv| pv.target_layer);
+        let from_layer = session
+            .pending_via
+            .map_or(active_copper, |pv| pv.leg_layer);
+        via = self.page_via(board, via, (from_layer, target_layer));
+        if let Some(router) = session.router.as_ref() {
+            via = crate::app::handlers::pcb_tool::rule_via_clamped(via, &router.rules);
+        }
+        let via_d = via.diameter;
+        let via_drill = via.drill;
 
         let mode_label = match self.interaction_state.route_mode {
             RouteMode::Walkaround => "Walk",
@@ -116,11 +123,56 @@ impl Signex {
             CornerMode::Ortho90 => "90°",
             CornerMode::FreeAngle => "Any",
         };
-        let gloss_label = match page.gloss.route {
-            GlossEffort::Off => "Off",
-            GlossEffort::Weak => "Weak",
-            GlossEffort::Strong => "Strong",
+        let tool_glosses = matches!(
+            session.tool,
+            BoardPlaceTool::InteractiveRouting | BoardPlaceTool::QuickRoute
+        ) && bus.is_none();
+        let gloss_skip = session.router.as_ref().and_then(|r| r.gloss.skip);
+        let gloss_label = if !tool_glosses {
+            "Gloss N/A".to_string()
+        } else if let Some(signex_engine::pcb::route::GlossSkip::Pair) = gloss_skip {
+            "Gloss N/A (pair)".to_string()
+        } else {
+            let effort = match page.gloss.route {
+                GlossEffort::Off => "Off",
+                GlossEffort::Weak => "Weak",
+                GlossEffort::Strong => "Strong",
+            };
+            format!("Gloss {effort}")
         };
+        let pushed_count = session.router.as_ref().map_or(0, |r| {
+            let preview_shoved = r
+                .preview
+                .as_ref()
+                .and_then(|p| p.leg.as_ref())
+                .map(|l| l.shoved.as_slice())
+                .unwrap_or(&[]);
+            if r.draft.shoved.is_empty() {
+                preview_shoved.len()
+            } else if preview_shoved.is_empty() {
+                r.draft.shoved.len()
+            } else {
+                let mut seen: std::collections::HashSet<uuid::Uuid> =
+                    r.draft.shoved.iter().map(|s| s.uuid).collect();
+                for s in preview_shoved {
+                    seen.insert(s.uuid);
+                }
+                seen.len()
+            }
+        });
+        let stopped_short = session
+            .router
+            .as_ref()
+            .and_then(|r| r.preview.as_ref())
+            .and_then(|p| p.leg.as_ref())
+            .is_some_and(|l| l.stopped_at.is_some());
+        let mut status_tail = format!("{mode_label} · {corner_label} · {gloss_label}");
+        if pushed_count > 0 {
+            status_tail.push_str(&format!(" · Push {pushed_count}"));
+        }
+        if stopped_short {
+            status_tail.push_str(" · Stopped");
+        }
 
         let swatch =
             container(Space::new().width(8.0).height(8.0)).style(move |_: &iced::Theme| {
@@ -150,23 +202,21 @@ impl Signex {
             signex_widgets::text(label("·".to_string()))
                 .size(TS.caption)
                 .color(r.ink4),
-            signex_widgets::text(label(format!("W {width_mm:.2}mm ({width_src})")))
+            signex_widgets::text(label(format!("W {width_mm:.3}mm ({width_src})")))
                 .size(TS.caption)
                 .color(r.ink3),
             signex_widgets::text(label("·".to_string()))
                 .size(TS.caption)
                 .color(r.ink4),
-            signex_widgets::text(label(format!("Via {via_d:.2}/{via_drill:.2}")))
+            signex_widgets::text(label(format!("Via {via_d:.3}/{via_drill:.3}")))
                 .size(TS.caption)
                 .color(r.ink3),
             signex_widgets::text(label("·".to_string()))
                 .size(TS.caption)
                 .color(r.ink4),
-            signex_widgets::text(label(format!(
-                "{mode_label} · {corner_label} · Gloss {gloss_label}"
-            )))
-            .size(TS.caption)
-            .color(r.ink3),
+            signex_widgets::text(label(status_tail))
+                .size(TS.caption)
+                .color(r.ink3),
         ]
         .spacing(SP.xs)
         .align_y(iced::Alignment::Center);
@@ -174,14 +224,31 @@ impl Signex {
         let mut body = column![top_row.boxed()].spacing(SP.xs);
 
         // Graphical min / target / max length-matching bar when the active net
-        // belongs to a board LengthGroup.
-        if net_num != 0
-            && let Some(group) = board
-                .options
-                .length_groups
-                .iter()
-                .find(|g| g.has_member(&net_label))
-        {
+        // (or a diff-pair member net) belongs to a board LengthGroup.
+        let matched_net = bus
+            .and_then(|b| {
+                b.members.iter().find_map(|m| {
+                    let name = net_name_of(board, m.net);
+                    board
+                        .options
+                        .length_groups
+                        .iter()
+                        .find(|g| g.has_member(&name))
+                        .map(|g| (m.net, g))
+                })
+            })
+            .or_else(|| {
+                (net_num != 0).then(|| {
+                    let name = net_name_of(board, net_num);
+                    board
+                        .options
+                        .length_groups
+                        .iter()
+                        .find(|g| g.has_member(&name))
+                        .map(|g| (net_num, g))
+                })?
+            });
+        if let Some((match_net, group)) = matched_net {
             let revision = self
                 .document_state
                 .pcb_revisions
@@ -191,16 +258,17 @@ impl Signex {
             let mut total_mm = self
                 .interaction_state
                 .pcb_canvas_for_window(window_id)
-                .cached_net_matched_length_mm(board, net_num, revision);
+                .cached_net_matched_length_mm(board, match_net, revision);
             if let Some(router) = session.router.as_ref() {
-                for seg in &router.draft.tracks {
-                    if seg.net == net_num {
+                let drawn = router.gloss.drawn().unwrap_or(&router.draft);
+                for seg in &drawn.tracks {
+                    if seg.net == match_net {
                         total_mm += (seg.end.x - seg.start.x).hypot(seg.end.y - seg.start.y);
                     }
                 }
                 if let Some(leg) = router.preview.as_ref().and_then(|p| p.leg.as_ref()) {
                     for seg in &leg.tracks {
-                        if seg.net == net_num {
+                        if seg.net == match_net {
                             total_mm += (seg.end.x - seg.start.x).hypot(seg.end.y - seg.start.y);
                         }
                     }

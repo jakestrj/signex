@@ -1188,7 +1188,7 @@ pub(super) fn rule_width(
 
 /// `via` grown to the smallest copper diameter and drill the written rules
 /// allow for its net, its copper never narrower than its drill.
-pub(super) fn rule_via(mut via: Via, rules: &DrcRules) -> Via {
+pub(crate) fn rule_via(mut via: Via, rules: &DrcRules) -> Via {
     let (diameter, drill) = rules.via_size_limits(via.net, pcb_geom::via_layers(&via));
     if let Some(min) = diameter {
         via.diameter = via.diameter.max(pcb_geom::nm_to_mm(min));
