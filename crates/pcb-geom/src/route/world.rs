@@ -106,7 +106,7 @@ impl KeepoutArea {
         })
     }
 
-    fn forbids(&self, new: &NewCopper) -> bool {
+    fn forbids(&self, new: &NewCopper, new_aabb: &RectNm) -> bool {
         let (forbidden, layers) = match new.kind {
             NewKind::Track => (self.tracks, new.layers),
             NewKind::Via if self.drilling => (true, u32::MAX),
@@ -114,7 +114,7 @@ impl KeepoutArea {
         };
         forbidden
             && layers & self.layers != 0
-            && new.shape.aabb().intersects(&self.bounds)
+            && new_aabb.intersects(&self.bounds)
             && new.shape.overlaps_polygon(&self.polygon)
     }
 
@@ -337,11 +337,11 @@ impl<'a> RouteWorld<'a> {
     /// stays out of every keepout that forbids it. Short-circuits on the
     /// first conflict with zero heap allocations.
     pub fn is_clear(&self, new: &NewCopper) -> bool {
-        if self.in_keepout(new) {
+        let cand_aabb = new.shape.aabb();
+        if self.in_keepout_with(new, &cand_aabb) {
             return false;
         }
         let candidate = new.as_item();
-        let cand_aabb = new.shape.aabb();
         let reach = self.clearance(&candidate, &candidate).max(self.reach);
         let near = cand_aabb.inflate(reach);
         let has_overrides = !self.net_overrides.is_empty();
@@ -372,7 +372,15 @@ impl<'a> RouteWorld<'a> {
     }
 
     pub(super) fn in_keepout(&self, new: &NewCopper) -> bool {
-        self.index.keepouts.iter().any(|k| k.forbids(new))
+        if self.index.keepouts.is_empty() {
+            return false;
+        }
+        let aabb = new.shape.aabb();
+        self.in_keepout_with(new, &aabb)
+    }
+
+    pub(super) fn in_keepout_with(&self, new: &NewCopper, aabb: &RectNm) -> bool {
+        self.index.keepouts.iter().any(|k| k.forbids(new, aabb))
     }
 
     /// Shapes of all copper obstacles and keepout zones that conflict with
@@ -380,8 +388,9 @@ impl<'a> RouteWorld<'a> {
     /// offending obstacle when an interactive routing leg is blocked.
     pub fn conflict_shapes(&self, new: &NewCopper) -> Vec<Shape> {
         let mut out = Vec::new();
+        let cand_aabb = new.shape.aabb();
         for k in &self.index.keepouts {
-            if k.forbids(new) && k.polygon.len() >= 3 {
+            if k.forbids(new, &cand_aabb) && k.polygon.len() >= 3 {
                 out.push(Shape::Polygon {
                     ring: k.polygon.clone().into(),
                     radius: 0,
@@ -389,7 +398,6 @@ impl<'a> RouteWorld<'a> {
             }
         }
         let candidate = new.as_item();
-        let cand_aabb = new.shape.aabb();
         let reach = self.clearance(&candidate, &candidate).max(self.reach);
         let near = cand_aabb.inflate(reach);
         let has_overrides = !self.net_overrides.is_empty();
@@ -526,8 +534,9 @@ impl<'a> RouteWorld<'a> {
                 && self.too_close_with(candidate, &cand_aabb, other, other_net, shape, &shape_aabb);
             hit.then_some(index)
         }));
+        // R-tree indices are unique and `moved` keys are excluded above, so
+        // `found` cannot contain duplicates; sorting keeps push order stable.
         found.sort_unstable();
-        found.dedup();
         found
     }
 
