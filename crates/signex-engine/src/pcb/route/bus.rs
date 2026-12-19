@@ -14,6 +14,7 @@ use signex_types::pcb::{PcbBoard, Point, Segment};
 use signex_types::pcb_layer::{CopperLayer, PcbLayer};
 use uuid::Uuid;
 
+use std::collections::HashMap;
 
 use super::cover::{hold_board_covers, uncovered};
 use super::{RouteDraft, RouteRefusal, RouteRules, RoutedLeg, lattice_step, nm};
@@ -285,6 +286,8 @@ pub fn bus_draft(
     let layer = pcb_layer_token(PcbLayer::Copper(style.layer));
     let mut tracks: Vec<Segment> = Vec::new();
     let mut covers: Vec<Segment> = Vec::new();
+    let board_by_id: HashMap<Uuid, &Segment> =
+        board.segments.iter().map(|s| (s.uuid, s)).collect();
     for ((member, anchor), path) in ordered.into_iter().zip(paths) {
         let mut points = vec![anchor];
         points.extend(path);
@@ -310,7 +313,7 @@ pub fn bus_draft(
             };
             let pieces = {
                 let left = uncovered(track, board.segments.iter().chain(&tracks), &mut ids);
-                hold_board_covers(&mut covers, board, &left.covers);
+                hold_board_covers(&mut covers, &board_by_id, &left.covers);
                 left.pieces
             };
             tracks.extend(pieces);

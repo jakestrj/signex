@@ -5,7 +5,9 @@
 //! A track covers only when it is at least as wide: a narrower one does not
 //! carry the copper the route asked for.
 
-use signex_types::pcb::{PcbBoard, Point, Segment};
+use std::collections::HashMap;
+
+use signex_types::pcb::{Point, Segment};
 use uuid::Uuid;
 
 /// How far off a track's line a point may sit and still be on it, and the
@@ -107,12 +109,19 @@ pub(super) fn uncovered<'a>(
     Uncovered { pieces, covers }
 }
 
-/// Add to `held` the covers among `covers` that are `board` tracks as it
+/// Add to `held` the covers among `covers` that are board tracks as it
 /// holds them now, once each: what a route trimmed against the board needs
-/// still there when it lands.
-pub(super) fn hold_board_covers(held: &mut Vec<Segment>, board: &PcbBoard, covers: &[&Segment]) {
+/// still there when it lands. `board_by_id` indexes the board's segments
+/// (or at least those on the covering track's net and layer) by uuid.
+pub(super) fn hold_board_covers(
+    held: &mut Vec<Segment>,
+    board_by_id: &HashMap<Uuid, &Segment>,
+    covers: &[&Segment],
+) {
     for cover in covers {
-        if board.segments.contains(cover) && !held.iter().any(|h| h.uuid == cover.uuid) {
+        if board_by_id.get(&cover.uuid).copied() == Some(*cover)
+            && !held.iter().any(|h| h.uuid == cover.uuid)
+        {
             held.push((*cover).clone());
         }
     }

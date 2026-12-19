@@ -17,6 +17,7 @@ mod pair_tracks;
 mod stop;
 mod tune;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pcb_geom::route::{
@@ -417,17 +418,32 @@ pub fn route_leg_with_index(
     // a track of its net: lay only what that copper does not cover (#2492).
     let mut tracks: Vec<Segment> = Vec::with_capacity(routed.len());
     let mut covers: Vec<Segment> = Vec::new();
+    let glossed_away: HashSet<Uuid> = draft.glossed_away.iter().copied().collect();
+    let shoved_by_id: HashMap<Uuid, &Segment> =
+        draft.shoved.iter().map(|m| (m.uuid, m)).collect();
+    let board_same_net_by_id: HashMap<Uuid, &Segment> = board
+        .segments
+        .iter()
+        .filter(|s| s.net == style.net && s.layer == layer)
+        .map(|s| (s.uuid, s))
+        .collect();
+    let base_effective: Vec<&Segment> = board
+        .segments
+        .iter()
+        .filter(|s| s.net == style.net && s.layer == layer && !glossed_away.contains(&s.uuid))
+        .map(|s| shoved_by_id.get(&s.uuid).copied().unwrap_or(s))
+        .chain(
+            draft
+                .tracks
+                .iter()
+                .filter(|s| s.net == style.net && s.layer == layer),
+        )
+        .collect();
     for track in routed {
         let pieces = {
-            let effective = board
-                .segments
-                .iter()
-                .filter(|s| !draft.glossed_away.contains(&s.uuid))
-                .map(|s| draft.shoved.iter().find(|m| m.uuid == s.uuid).unwrap_or(s))
-                .chain(&draft.tracks)
-                .chain(&tracks);
+            let effective = base_effective.iter().copied().chain(&tracks);
             let left = cover::uncovered(track, effective, &mut ids);
-            cover::hold_board_covers(&mut covers, board, &left.covers);
+            cover::hold_board_covers(&mut covers, &board_same_net_by_id, &left.covers);
             left.pieces
         };
         tracks.extend(pieces);
