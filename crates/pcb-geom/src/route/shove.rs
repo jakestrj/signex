@@ -9,7 +9,8 @@
 //! crosses a track, when something else than a track is in the way, or
 //! when the moved copper would break a clearance or enter a keepout: the
 //! caller then walks around instead. A via among the legs never pushes
-//! (a track it crowds stays), but every moved track keeps clear of it.
+//! (if it crowds a track, or if pushing another track would crowd it, the
+//! shove aborts so the caller can try the flipped corner or walk around).
 
 use std::collections::HashMap;
 
