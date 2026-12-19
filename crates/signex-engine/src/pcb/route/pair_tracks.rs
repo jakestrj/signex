@@ -15,6 +15,10 @@ use super::pair::PairNets;
 /// coupled pair is drawn parallel; this only absorbs float rounding.
 const PARALLEL_SINE: f64 = 1.0e-6;
 
+/// Widest edge-to-edge gap (mm) at which two parallel tracks of a pair's
+/// nets are still treated as coupled partners rather than unrelated runs.
+const MAX_COUPLED_GAP_MM: f64 = 2.0;
+
 /// A track's partner on the other net of `pair` and the copper gap between
 /// them in mm (edge to edge; below zero when they overlap). `None` for a
 /// track on neither net, or with no parallel track of the other net beside
@@ -36,6 +40,7 @@ pub fn coupled_partner<'a>(
         .iter()
         .filter(|s| s.net == other && s.layer == track.layer)
         .filter_map(|s| centre_distance(track, s).map(|d| (s, d - (track.width + s.width) / 2.0)))
+        .filter(|(_, gap)| *gap <= MAX_COUPLED_GAP_MM)
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 

@@ -108,3 +108,13 @@ fn a_pair_is_named_by_what_its_nets_share() {
     assert_eq!(pair_name("CLK+", "CLK-"), "CLK");
     assert_eq!(pair_name("A", "B"), "A / B");
 }
+
+#[test]
+fn a_far_parallel_track_past_the_max_gap_is_not_coupled() {
+    let board = board();
+    let far_only = PcbBoard {
+        segments: vec![segment(&board, 11).clone(), segment(&board, 13).clone()],
+        ..board.clone()
+    };
+    assert!(coupled_partner(&far_only, PAIR, segment(&far_only, 11)).is_none());
+}

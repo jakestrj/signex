@@ -16,7 +16,13 @@ use super::super::command::BoardCommand;
 use super::tune::{Meander, TuneRefusal, tune_nets};
 
 /// The name endings that mark the two nets of a pair: positive, negative.
-const SUFFIXES: [(&str, &str); 3] = [("_P", "_N"), ("_p", "_n"), ("+", "-")];
+const SUFFIXES: [(&str, &str); 5] = [
+    ("_P", "_N"),
+    ("_p", "_n"),
+    ("_DP", "_DM"),
+    ("_dp", "_dm"),
+    ("+", "-"),
+];
 
 /// The two nets of a differential pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -300,3 +300,33 @@ fn the_pair_index_answers_as_diff_pair_of() {
     );
     assert_eq!(index.pair_of(7), None, "a class of three is no pair");
 }
+
+#[test]
+fn dp_dm_suffixes_are_recognized_by_diff_pair_and_index() {
+    let board: PcbBoard = serde_json::from_value(json!({
+        "uuid": Uuid::from_u128(1),
+        "nets": [
+            {"number": 1, "name": "USB_DP"},
+            {"number": 2, "name": "USB_DM"},
+            {"number": 3, "name": "eth_dp"},
+            {"number": 4, "name": "eth_dm"}
+        ]
+    }))
+    .unwrap();
+    let index = PairIndex::new(&board, &[]);
+    let usb = Some(PairNets {
+        positive: 1,
+        negative: 2,
+    });
+    let eth = Some(PairNets {
+        positive: 3,
+        negative: 4,
+    });
+    assert_eq!(diff_pair_of(&board, &[], 1), usb);
+    assert_eq!(diff_pair_of(&board, &[], 2), usb);
+    assert_eq!(index.pair_of(1), usb);
+    assert_eq!(index.pair_of(2), usb);
+    assert_eq!(diff_pair_of(&board, &[], 3), eth);
+    assert_eq!(index.pair_of(4), eth);
+    assert_eq!(pair_name("USB_DP", "USB_DM"), "USB_D");
+}
