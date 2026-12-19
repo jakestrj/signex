@@ -122,51 +122,159 @@ pub fn end_contacts(board: &PcbBoard, net: u32, route: &BTreeSet<ItemRef>) -> Ve
 }
 
 /// Connected routed copper (`Track`, `Arc`, `Via`) reachable from `seeds` on
-/// their nets without crossing pads. Empty if no seed belongs to a net or its
-/// net graph cannot be built.
+/// their nets (including un-netted `net == 0` copper) without crossing pads.
 pub fn connected_copper_items(board: &PcbBoard, seeds: &[ItemRef]) -> Vec<ItemRef> {
     let nets: BTreeSet<u32> = seeds
         .iter()
-        .filter_map(|&item| crate::net_length::item_net(board, item))
-        .filter(|&net| net != 0)
+        .filter_map(|&item| copper_item_net(board, item))
         .collect();
     if nets.is_empty() {
         return Vec::new();
     }
-    let Some(g) = net_graph(board, &nets) else {
-        return Vec::new();
-    };
-    g.connected_copper(seeds)
+    selection_net_graph(board, &nets).connected_copper(seeds)
 }
 
 /// Physical connection reachable from `seeds` on their nets (connected tracks,
-/// arcs, and vias plus touching endpoint pads).
+/// arcs, and vias plus touching endpoint pads), including un-netted `net == 0`
+/// copper.
 pub fn physical_connection_items(board: &PcbBoard, seeds: &[ItemRef]) -> Vec<ItemRef> {
     let nets: BTreeSet<u32> = seeds
         .iter()
-        .filter_map(|&item| crate::net_length::item_net(board, item))
-        .filter(|&net| net != 0)
+        .filter_map(|&item| copper_item_net(board, item))
         .collect();
     if nets.is_empty() {
         return Vec::new();
     }
-    let Some(g) = net_graph(board, &nets) else {
-        return Vec::new();
-    };
-    g.physical_connection(seeds)
+    selection_net_graph(board, &nets).physical_connection(seeds)
 }
 
 /// Contiguous same-layer `Track` / `Arc` chain containing `seed`, stopping at
-/// pads, vias, and T-junctions.
+/// pads, vias, and T-junctions. Works for both netted and un-netted (`net == 0`)
+/// copper tracks and arcs.
 pub fn trace_chain_items(board: &PcbBoard, seed: ItemRef) -> Vec<ItemRef> {
-    let Some(net) = crate::net_length::item_net(board, seed).filter(|&n| n != 0) else {
+    let Some(net) = copper_item_net(board, seed) else {
         return vec![seed];
     };
-    let Some(g) = net_graph(board, &BTreeSet::from([net])) else {
-        return vec![seed];
-    };
-    let chain = g.trace_chain(seed);
+    let chain = selection_net_graph(board, &BTreeSet::from([net])).trace_chain(seed);
     if chain.is_empty() { vec![seed] } else { chain }
+}
+
+/// Net number of a copper graph item (`Track`, copper `Arc`, `Via`, `Pad`,
+/// `FreePad`), including `Some(0)` for un-netted copper; `None` for non-copper
+/// items or items not on the board.
+fn copper_item_net(board: &PcbBoard, item: ItemRef) -> Option<u32> {
+    match item {
+        ItemRef::Track(id) => board
+            .segments
+            .iter()
+            .find(|s| s.uuid == id)
+            .filter(|s| layer_mask(std::iter::once(s.layer.as_str())) != 0)
+            .map(|s| s.net),
+        ItemRef::Arc(id) => board
+            .free
+            .arcs
+            .iter()
+            .find(|a| a.uuid == id && crate::free::arc_is_copper(a))
+            .map(|a| a.net),
+        ItemRef::Via(id) => board.vias.iter().find(|v| v.uuid == id).map(|v| v.net),
+        ItemRef::Pad { footprint, pad } => board
+            .footprints
+            .iter()
+            .find(|fp| fp.uuid == footprint)
+            .and_then(|fp| fp.pads.iter().find(|p| p.uuid == pad))
+            .map(Pad::net_number),
+        ItemRef::FreePad(id) => board
+            .free
+            .pads
+            .iter()
+            .find(|p| p.uuid == id)
+            .map(Pad::net_number),
+        _ => None,
+    }
+}
+
+/// Fault-tolerant copper touch graph for interactive selection and unrouting:
+/// skips non-copper or unrepresentable items instead of aborting the whole
+/// query, and supports un-netted (`net == 0`) copper as well as named nets.
+fn selection_net_graph(board: &PcbBoard, nets: &BTreeSet<u32>) -> NetGraph {
+    let planes = plane_mask(board);
+    let mut nodes = Vec::new();
+    for footprint in &board.footprints {
+        for pad in footprint
+            .pads
+            .iter()
+            .filter(|p| nets.contains(&p.net_number()))
+        {
+            let item = ItemRef::Pad {
+                footprint: footprint.uuid,
+                pad: pad.uuid,
+            };
+            if let Some(Some(n)) = pad_node(footprint, pad, item, Rings::Kept) {
+                nodes.push(n);
+            }
+        }
+    }
+    let frame = free_pad_frame();
+    for pad in board
+        .free
+        .pads
+        .iter()
+        .filter(|p| nets.contains(&p.net_number()))
+    {
+        let item = ItemRef::FreePad(pad.uuid);
+        if let Some(Some(n)) = pad_node(&frame, pad, item, Rings::Kept) {
+            nodes.push(n);
+        }
+    }
+    for segment in board.segments.iter().filter(|s| nets.contains(&s.net)) {
+        let layers = layer_mask(std::iter::once(segment.layer.as_str()));
+        if layers == 0 {
+            continue;
+        }
+        let Ok(shape) = track_shape(segment) else {
+            continue;
+        };
+        let item = ItemRef::Track(segment.uuid);
+        let kind = (NodeKind::Track, segment.net, segment.locked);
+        if let Some(n) = node(item, kind, vec![(layers, shape)]) {
+            nodes.push(n);
+        }
+    }
+    for arc in board.free.arcs.iter().filter(|a| nets.contains(&a.net)) {
+        let layers = layer_mask(std::iter::once(arc.layer.as_str()));
+        if layers == 0 {
+            continue;
+        }
+        let Ok(shapes) = arc_shapes(arc) else {
+            continue;
+        };
+        if shapes.is_empty() {
+            continue;
+        }
+        let pieces = shapes.into_iter().map(|shape| (layers, shape)).collect();
+        let item = ItemRef::Arc(arc.uuid);
+        if let Some(n) = node(item, (NodeKind::Arc, arc.net, arc.locked), pieces) {
+            nodes.push(n);
+        }
+    }
+    for via in board.vias.iter().filter(|v| nets.contains(&v.net)) {
+        let layers = via_layers(via);
+        if layers == 0 {
+            continue;
+        }
+        let Ok(pieces) = via_pieces(via) else {
+            continue;
+        };
+        if pieces.is_empty() {
+            continue;
+        }
+        let item = ItemRef::Via(via.uuid);
+        if let Some(mut via_node) = node(item, (NodeKind::Via, via.net, via.locked), pieces) {
+            via_node.on_plane = layers & planes != 0;
+            nodes.push(via_node);
+        }
+    }
+    NetGraph::new(nodes, Vec::new(), nets.clone())
 }
 
 /// Whether every item of `nets` on both boards is in the same island on
@@ -686,52 +794,130 @@ impl NetGraph {
     }
 
     /// Contiguous same-layer `Track` / `Arc` chain containing `seed`, stopping
-    /// at pads, vias, and T-junctions (where more than two same-layer
-    /// track/arc neighbours meet).
+    /// at pads, vias, T-junctions, and mid-span taps. Symmetric: every segment
+    /// in a chain yields the exact same chain.
     pub fn trace_chain(&self, seed: ItemRef) -> Vec<ItemRef> {
         use std::collections::VecDeque;
         let Some(start) = self.index_of(seed) else {
             return Vec::new();
         };
-        let is_trace = |idx: usize| matches!(self.nodes[idx].kind, NodeKind::Track | NodeKind::Arc);
-        if !is_trace(start) {
+        if !matches!(self.nodes[start].kind, NodeKind::Track | NodeKind::Arc) {
             return vec![seed];
         }
-        let layer_of = |idx: usize| -> u32 {
-            self.nodes[idx]
-                .pieces
-                .iter()
-                .fold(0u32, |acc, (l, _)| acc | *l)
-        };
-        let target_layer = layer_of(start);
-        let same_layer_traces = |idx: usize| -> Vec<usize> {
-            self.neighbours[idx]
-                .iter()
-                .copied()
-                .filter(|&n| is_trace(n) && (layer_of(n) & target_layer) != 0)
-                .collect()
-        };
+        let target_layer = self.node_layer_mask(start);
         let mut visited = BTreeSet::from([start]);
         let mut queue = VecDeque::from([start]);
         while let Some(u) = queue.pop_front() {
-            let traces = same_layer_traces(u);
-            // Stop walking through a T-junction (degree > 2) or a node that
-            // touches a pad/via on the non-start side.
-            if u != start
-                && (traces.len() > 2
-                    || self.neighbours[u]
-                        .iter()
-                        .any(|&n| matches!(self.nodes[n].kind, NodeKind::Pad | NodeKind::Via)))
-            {
-                continue;
-            }
-            for v in traces {
-                if visited.insert(v) {
+            for &v in &self.neighbours[u] {
+                if !visited.contains(&v) && self.trace_edge_continues(u, v, target_layer) {
+                    visited.insert(v);
                     queue.push_back(v);
                 }
             }
         }
         visited.into_iter().map(|i| self.nodes[i].item).collect()
+    }
+
+    fn node_layer_mask(&self, idx: usize) -> u32 {
+        self.nodes[idx]
+            .pieces
+            .iter()
+            .fold(0u32, |acc, (l, _)| acc | *l)
+    }
+
+    /// Whether a same-layer contiguous trace chain may step across the contact
+    /// between `u` and `v` without crossing a pad, a via, a 3+-way T-junction,
+    /// or an unsplit mid-span T-tap / crossing. Symmetric in `(u, v)`.
+    fn trace_edge_continues(&self, u: usize, v: usize, target_layer: u32) -> bool {
+        let is_trace = |idx: usize| matches!(self.nodes[idx].kind, NodeKind::Track | NodeKind::Arc);
+        if !is_trace(u)
+            || !is_trace(v)
+            || (self.node_layer_mask(u) & target_layer) == 0
+            || (self.node_layer_mask(v) & target_layer) == 0
+        {
+            return false;
+        }
+        let mut contacts = Vec::new();
+        for (la, sa) in &self.nodes[u].pieces {
+            if la & target_layer == 0 {
+                continue;
+            }
+            for (lb, sb) in &self.nodes[v].pieces {
+                if lb & target_layer == 0 || !sa.overlaps(sb) {
+                    continue;
+                }
+                if let Some(pts) = contact_points(sa, sb) {
+                    contacts.extend(pts);
+                }
+            }
+        }
+        let touches_contact = |idx: usize| -> bool {
+            if contacts.is_empty() {
+                return (self.node_layer_mask(idx) & target_layer) != 0;
+            }
+            self.nodes[idx].pieces.iter().any(|(l, shape)| {
+                (l & target_layer) != 0 && contacts.iter().any(|&pt| shape.contains(pt, 0))
+            })
+        };
+        // Stop at any pad or via sitting on the joint between `u` and `v`.
+        for &p in &self.neighbours[u] {
+            if matches!(self.nodes[p].kind, NodeKind::Pad | NodeKind::Via)
+                && self.neighbours[v].contains(&p)
+                && touches_contact(p)
+            {
+                return false;
+            }
+        }
+        // Stop at a 3+-way T-junction where another same-layer trace meets the
+        // same contact between `u` and `v`.
+        for &w in &self.neighbours[u] {
+            if w != v
+                && is_trace(w)
+                && (self.node_layer_mask(w) & target_layer) != 0
+                && self.neighbours[v].contains(&w)
+                && touches_contact(w)
+            {
+                return false;
+            }
+        }
+        // Stop at an unsplit mid-span T-tap or crossing where `u` and `v` meet
+        // strictly away from both endpoints of either trace.
+        if !contacts.is_empty()
+            && let (Some((u_a, u_b, r_u)), Some((v_a, v_b, r_v))) =
+                (self.trace_endpoints(u), self.trace_endpoints(v))
+        {
+            let reach = i128::from(r_u.max(0)) + i128::from(r_v.max(0)) + 1_000;
+            let reach_sq = reach * reach;
+            let near_end = |pt: PointNm, a: PointNm, b: PointNm| -> bool {
+                a == b || pt.distance_sq(a) <= reach_sq || pt.distance_sq(b) <= reach_sq
+            };
+            let endpoint_joint = contacts
+                .iter()
+                .any(|&pt| near_end(pt, u_a, u_b) && near_end(pt, v_a, v_b));
+            if !endpoint_joint {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Start point, end point, and half-width of a round-ended `Track` or
+    /// `Arc` node; `None` for non-capsule pieces (e.g. square-ended strokes).
+    fn trace_endpoints(&self, idx: usize) -> Option<(PointNm, PointNm, i64)> {
+        let pieces = &self.nodes[idx].pieces;
+        let (
+            _,
+            Shape::Capsule {
+                a: start, radius, ..
+            },
+        ) = pieces.first()?
+        else {
+            return None;
+        };
+        let (_, Shape::Capsule { b: end, .. }) = pieces.last()? else {
+            return None;
+        };
+        Some((*start, *end, *radius))
     }
 
     /// Whether any of the nodes `set` overlaps copper of no net or copper

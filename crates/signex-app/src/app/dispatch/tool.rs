@@ -197,6 +197,12 @@ impl Signex {
                     let focus_override = self.focus_dimension_override();
                     return Task::batch([show_properties, focus_override, self.finish_update()]);
                 }
+                // On a schematic with no tool armed, Tab progressively expands
+                // the selected wire/bus/junction/label/harness-wire (physical
+                // connection -> entire net on the sheet).
+                if self.expand_schematic_selection_tab() {
+                    return self.finish_update();
+                }
                 self.finish_update()
             }
             ToolMessage::ResumePlacement => {

@@ -81,33 +81,72 @@ impl Signex {
     }
 
     /// Altium-style `Tab` progressive selection expansion on a PCB when no tool
-    /// is armed: selected segment -> contiguous same-layer trace chain ->
-    /// physical connection (pad-to-pad across vias) -> entire net.
+    /// is armed: selected track/arc -> contiguous same-layer trace chain (or
+    /// connected same-layer non-copper arcs/lines) -> physical connection
+    /// (pad-to-pad across vias, including un-netted copper) -> entire net.
     pub(crate) fn expand_pcb_selection_tab(&mut self) -> bool {
-        if !self.has_active_pcb() || self.own_board_tool().is_some() {
+        if !self.has_active_pcb()
+            || self.own_board_tool().is_some()
+            || self.own_board_measure().is_some()
+            || self.has_own_pcb_carry()
+            || self.interaction_state.pcb_canvas.is_marqueeing()
+            || self.interaction_state.pcb_guide_place.is_some()
+            || self.interaction_state.pcb_origin_place.is_some()
+            || self.interaction_state.pcb_arrange_box.is_some()
+            || self.interaction_state.pcb_primitive.net_pick.is_some()
+        {
             return false;
         }
-        let current: Vec<pcb_geom::ItemRef> = self
-            .with_pcb_selection(|sel, _| sel.selection().items().collect())
-            .unwrap_or_default();
+        let Some((current, selectable)) = self.with_pcb_selection(|sel, board| {
+            let items: Vec<pcb_geom::ItemRef> = sel.selection().items().collect();
+            let selectable = if items.is_empty() {
+                std::collections::HashSet::new()
+            } else {
+                sel.selectable_set(board)
+            };
+            (items, selectable)
+        }) else {
+            return false;
+        };
         if current.is_empty() {
             return false;
         }
         let current_set: std::collections::BTreeSet<pcb_geom::ItemRef> =
             current.iter().copied().collect();
+        let expands = |candidate: Vec<pcb_geom::ItemRef>| -> Option<Vec<pcb_geom::ItemRef>> {
+            let visible: std::collections::BTreeSet<pcb_geom::ItemRef> = candidate
+                .into_iter()
+                .filter(|item| selectable.contains(item))
+                .collect();
+            if visible.len() > current_set.len()
+                && current_set.iter().all(|item| visible.contains(item))
+            {
+                Some(visible.into_iter().collect())
+            } else {
+                None
+            }
+        };
         let next = self.active_pcb().and_then(|board| {
-            // Stage 1 -> 2: single track/arc expands to its contiguous same-layer chain.
+            // Stage 1 -> 2: single track/arc expands to its contiguous
+            // same-layer trace chain, or connected same-layer non-copper
+            // arcs/lines.
             if current.len() == 1 {
-                let chain = pcb_geom::trace_chain_items(board, current[0]);
-                if chain.len() > current.len() {
-                    return Some(chain);
+                if let Some(items) = expands(pcb_geom::trace_chain_items(board, current[0])) {
+                    return Some(items);
+                }
+                if let Some(items) = expands(pcb_geom::connected_layer_primitives(board, &current))
+                {
+                    return Some(items);
                 }
             }
-            // Stage 2 -> 3: expand to physical connection (pad-to-pad across vias).
-            let phys = pcb_geom::physical_connection_items(board, &current);
-            if phys.len() > current_set.len() && current_set.iter().all(|item| phys.contains(item))
-            {
-                return Some(phys);
+            // Stage 2 -> 3: expand to physical connection (pad-to-pad across
+            // vias, including un-netted copper) or connected same-layer
+            // non-copper primitives.
+            if let Some(items) = expands(pcb_geom::physical_connection_items(board, &current)) {
+                return Some(items);
+            }
+            if let Some(items) = expands(pcb_geom::connected_layer_primitives(board, &current)) {
+                return Some(items);
             }
             // Stage 3 -> 4: expand to all members of the net(s).
             let mut net_all = std::collections::BTreeSet::new();
@@ -116,10 +155,7 @@ impl Signex {
                     net_all.extend(pcb_geom::net_members(board, net));
                 }
             }
-            if net_all.len() > current_set.len() {
-                return Some(net_all.into_iter().collect());
-            }
-            None
+            expands(net_all.into_iter().collect())
         });
         if let Some(items) = next {
             self.select_pcb_items(&items);

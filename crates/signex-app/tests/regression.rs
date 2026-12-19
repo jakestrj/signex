@@ -992,3 +992,6 @@ mod sample_layout_erc;
 // #3665: the layout measurement timed on the sample (ignored; run by hand).
 #[path = "regression/layout_timing.rs"]
 mod layout_timing;
+// Altium-style Connected Object Selection with Tab on PCB and Schematic.
+#[path = "regression/tab_connected_selection.rs"]
+mod tab_connected_selection;

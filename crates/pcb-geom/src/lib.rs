@@ -15,6 +15,7 @@ mod area_touch;
 mod arrange;
 mod body;
 mod closed_path;
+mod connected_select;
 mod connections;
 mod copper;
 mod drawn_copper;
@@ -73,6 +74,7 @@ mod zone_fill;
 pub use arrange::{arrange_in_box, pack_in_box, placed_extent};
 pub use body::{checked_body, courtyard_outline, footprint_body, is_courtyard, placed_box};
 pub use closed_path::{PathRefusal, closed_path};
+pub use connected_select::connected_layer_primitives;
 pub use connections::{ConnectionCounts, NetUnrouted, PadName, connection_counts};
 pub use copper::{
     CheckedCopper, CopperItem, checked_copper, collect_copper, copper_layers, layer_bit,

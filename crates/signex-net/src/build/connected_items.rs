@@ -2,20 +2,28 @@
 
 use signex_types::schematic::{Point, SchematicSheet, SelectedItem, SelectedKind};
 
-use super::{net_extent_at, point_on_segment, pt_key};
+use super::{SegmentIndex, SheetConnectivity, net_extent_at, point_on_segment, pt_key};
 use crate::{BusAnalysis, BusGeometry, analyse_buses};
 
 /// The wires, junctions and labels on the net of `seed`. For a bus seed, a
 /// label on a bus or a junction on a bus alone, it is the bus run (the
 /// segments [`analyse_buses`] groups, T-joints and junctions included) plus
-/// the labels that touch it. The seed is always part of the result, and a seed
-/// of any other kind comes back alone.
+/// the labels that touch it. For a harness wire, it is every harness wire
+/// physically connected to it. The seed is always part of the result, and a
+/// seed of any other kind comes back alone.
 ///
 /// A net seed reads the same [`merged_connectivity`](super::merged_connectivity)
 /// as [`build_netlist`](super::build_netlist), so it follows T-junctions and
 /// same-name label joins. Buses are not nets, so a net seed never pulls one in
 /// and a bus seed never reaches a wire (ADR-0002 D5.4).
 pub fn connected_net_items(sheet: &SchematicSheet, seed: SelectedItem) -> Vec<SelectedItem> {
+    if seed.kind == SelectedKind::HarnessWire {
+        let mut out = harness_wire_items(sheet, seed.uuid);
+        if !out.contains(&seed) {
+            out.push(seed);
+        }
+        return out;
+    }
     if !is_connection_kind(seed.kind) {
         return vec![seed];
     }
@@ -35,6 +43,60 @@ pub fn connected_net_items(sheet: &SchematicSheet, seed: SelectedItem) -> Vec<Se
             .iter()
             .position(|l| l.uuid == seed.uuid)
             .map(|li| label_items(sheet, li)),
+        SelectedKind::Bus => sheet
+            .buses
+            .iter()
+            .position(|b| b.uuid == seed.uuid)
+            .map(|bi| {
+                let analysis = analyse_sheet_buses(sheet);
+                bus_run_items(sheet, &analysis, group_of_segment(&analysis, bi))
+            }),
+        _ => None,
+    }
+    .unwrap_or_default();
+    if !out.contains(&seed) {
+        out.push(seed);
+    }
+    out
+}
+
+/// Items physically touching `seed` on `sheet` without jumping across
+/// disconnected same-name label islands:
+/// - for a wire, junction on a wire, or wire-attached label: every wire joined
+///   via shared endpoints or junctions, plus junctions and labels sitting on
+///   those wires;
+/// - for a bus, bus label, or junction on a bus alone: the connected bus run,
+///   its junctions, and its labels;
+/// - for a harness wire: every harness wire joined via shared endpoints.
+///
+/// Always includes `seed`; a seed of any other kind comes back alone.
+pub fn physically_connected_items(sheet: &SchematicSheet, seed: SelectedItem) -> Vec<SelectedItem> {
+    if seed.kind == SelectedKind::HarnessWire {
+        let mut out = harness_wire_items(sheet, seed.uuid);
+        if !out.contains(&seed) {
+            out.push(seed);
+        }
+        return out;
+    }
+    if !is_connection_kind(seed.kind) {
+        return vec![seed];
+    }
+    let mut out = match seed.kind {
+        SelectedKind::Wire => sheet
+            .wires
+            .iter()
+            .find(|w| w.uuid == seed.uuid)
+            .map(|w| physical_wire_items(sheet, &w.start)),
+        SelectedKind::Junction => sheet
+            .junctions
+            .iter()
+            .find(|j| j.uuid == seed.uuid)
+            .map(|j| physical_junction_items(sheet, &j.position)),
+        SelectedKind::Label => sheet
+            .labels
+            .iter()
+            .position(|l| l.uuid == seed.uuid)
+            .map(|li| physical_label_items(sheet, li)),
         SelectedKind::Bus => sheet
             .buses
             .iter()
@@ -124,6 +186,88 @@ fn junction_items(sheet: &SchematicSheet, at: &Point) -> Vec<SelectedItem> {
     }
 }
 
+fn physical_label_items(sheet: &SchematicSheet, label: usize) -> Vec<SelectedItem> {
+    let analysis = analyse_sheet_buses(sheet);
+    let group = analysis.groups.iter().position(|g| {
+        g.names.iter().any(|n| n.label == label) || g.rejected.iter().any(|(l, _)| *l == label)
+    });
+    match group {
+        Some(g) => bus_run_items(sheet, &analysis, g),
+        None => physical_wire_items(sheet, &sheet.labels[label].position),
+    }
+}
+
+fn physical_junction_items(sheet: &SchematicSheet, at: &Point) -> Vec<SelectedItem> {
+    let net = physical_wire_items(sheet, at);
+    let has_wire = net.iter().any(|i| i.kind == SelectedKind::Wire);
+    let p = pt_key(at);
+    let on_bus = sheet
+        .buses
+        .iter()
+        .position(|b| point_on_segment(p, pt_key(&b.start), pt_key(&b.end)));
+    match (has_wire, on_bus) {
+        (false, Some(bi)) => {
+            let analysis = analyse_sheet_buses(sheet);
+            bus_run_items(sheet, &analysis, group_of_segment(&analysis, bi))
+        }
+        _ => net,
+    }
+}
+
+/// Wires, junctions, and labels physically attached to the wire component at
+/// `anchor` (no same-name label merge across disconnected islands).
+fn physical_wire_items(sheet: &SchematicSheet, anchor: &Point) -> Vec<SelectedItem> {
+    let segments: Vec<(Point, Point)> = sheet.wires.iter().map(|w| (w.start, w.end)).collect();
+    let index = SegmentIndex::new(&segments);
+    let mut conn = SheetConnectivity::build(sheet);
+    let root = conn.root_of_anchored_in(anchor, &index);
+    let mut out = Vec::new();
+    for w in &sheet.wires {
+        if conn.root_of(&w.start) == root {
+            out.push(SelectedItem::new(w.uuid, SelectedKind::Wire));
+        }
+    }
+    // Only pull in junctions and labels when `anchor` actually lies on a wire
+    // component; an isolated floating label/junction stays alone so Stage 2
+    // can still expand same-name floating labels cleanly.
+    if out.is_empty() {
+        return out;
+    }
+    for j in &sheet.junctions {
+        if conn.root_of_anchored_in(&j.position, &index) == root {
+            out.push(SelectedItem::new(j.uuid, SelectedKind::Junction));
+        }
+    }
+    for l in &sheet.labels {
+        if conn.root_of_anchored_in(&l.position, &index) == root {
+            out.push(SelectedItem::new(l.uuid, SelectedKind::Label));
+        }
+    }
+    out
+}
+
+/// Every harness wire physically connected to `seed_uuid` via shared endpoints.
+fn harness_wire_items(sheet: &SchematicSheet, seed_uuid: uuid::Uuid) -> Vec<SelectedItem> {
+    let Some(seed_wire) = sheet.harness.wires.iter().find(|w| w.uuid == seed_uuid) else {
+        return Vec::new();
+    };
+    let segs: Vec<(Point, Point)> = sheet
+        .harness
+        .wires
+        .iter()
+        .map(|w| (w.start, w.end))
+        .collect();
+    let mut conn = SheetConnectivity::from_segments(&segs, &[]);
+    let root = conn.root_of(&seed_wire.start);
+    sheet
+        .harness
+        .wires
+        .iter()
+        .filter(|w| conn.root_of(&w.start) == root)
+        .map(|w| SelectedItem::new(w.uuid, SelectedKind::HarnessWire))
+        .collect()
+}
+
 fn net_items(sheet: &SchematicSheet, anchor: &Point) -> Vec<SelectedItem> {
     let extent = net_extent_at(sheet, anchor);
     let tag =
@@ -146,11 +290,19 @@ fn bus_run_items(
         .segments
         .iter()
         .map(|&s| SelectedItem::new(sheet.buses[s].uuid, SelectedKind::Bus));
+    let junctions = sheet.junctions.iter().filter_map(|j| {
+        let jp = pt_key(&j.position);
+        let on_run = group.segments.iter().any(|&s| {
+            let b = &sheet.buses[s];
+            point_on_segment(jp, pt_key(&b.start), pt_key(&b.end))
+        });
+        on_run.then(|| SelectedItem::new(j.uuid, SelectedKind::Junction))
+    });
     let labels = group
         .names
         .iter()
         .map(|n| n.label)
         .chain(group.rejected.iter().map(|(l, _)| *l))
         .map(|l| SelectedItem::new(sheet.labels[l].uuid, SelectedKind::Label));
-    buses.chain(labels).collect()
+    buses.chain(junctions).chain(labels).collect()
 }

@@ -435,6 +435,68 @@ impl Signex {
         }
     }
 
+    /// Altium-style `Tab` progressive selection expansion on a schematic when
+    /// no placement or drag tool is armed: selected wire/bus/junction/label/
+    /// harness-wire -> all physically connected primitives -> all logically
+    /// connected primitives on the sheet (including same-name label islands).
+    pub(crate) fn expand_schematic_selection_tab(&mut self) -> bool {
+        use signex_types::schematic::{SelectedItem, SelectedKind};
+
+        if !self.has_active_schematic()
+            || self.interaction_state.current_tool != Tool::Select
+            || self.interaction_state.placement.is_some()
+            || self.ui_state.lasso_polygon.is_some()
+            || self.ui_state.move_pick.is_some()
+            || self.interaction_state.editing_text.is_some()
+        {
+            return false;
+        }
+        let current = self.interaction_state.active_canvas().selected.clone();
+        if current.is_empty() {
+            return false;
+        }
+        let Some(snapshot) = self.active_render_snapshot() else {
+            return false;
+        };
+        let filters = &self.interaction_state.selection_filters;
+        let is_expandable = |item: SelectedItem| {
+            signex_net::is_connection_kind(item.kind) || item.kind == SelectedKind::HarnessWire
+        };
+        let expand_with = |expand: fn(
+            &signex_types::schematic::SchematicSheet,
+            SelectedItem,
+        ) -> Vec<SelectedItem>| {
+            let mut seen: std::collections::HashSet<SelectedItem> =
+                current.iter().copied().collect();
+            let mut out = current.clone();
+            for &seed in &current {
+                if !is_expandable(seed) {
+                    continue;
+                }
+                for item in expand(snapshot, seed) {
+                    if passes_filter(&item, snapshot, filters) && seen.insert(item) {
+                        out.push(item);
+                    }
+                }
+            }
+            (out.len() > current.len()).then_some(out)
+        };
+        let next = expand_with(signex_net::physically_connected_items)
+            .or_else(|| expand_with(signex_net::connected_net_items));
+        let Some(items) = next else {
+            return false;
+        };
+        self.interaction_state.clicked_pin = None;
+        self.interaction_state.active_canvas_mut().selected = items;
+        self.expand_selection_to_unions();
+        self.interaction_state
+            .active_canvas_mut()
+            .clear_overlay_cache();
+        self.update_selection_info();
+        self.sync_label_class_pick();
+        true
+    }
+
     /// Cycle the rubber-band selection mode (Shift+S).
     fn cycle_selection_mode(&mut self) -> Task<Message> {
         use crate::schematic_runtime::hit_test::SelectionMode;

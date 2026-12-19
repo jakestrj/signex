@@ -26,7 +26,7 @@ use signex_types::schematic::{
 use uuid::Uuid;
 
 mod connected_items;
-pub use connected_items::{connected_net_items, is_connection_kind};
+pub use connected_items::{connected_net_items, is_connection_kind, physically_connected_items};
 mod extent;
 pub use extent::{NetExtent, net_extent_at};
 mod gate;

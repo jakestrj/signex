@@ -293,3 +293,210 @@ fn a_sub_nm_overlap_has_a_contact_point_even_if_the_marker_rounds_away() {
     assert!(a.overlaps(&b));
     assert!(!contact_points(&a, &b).unwrap().is_empty());
 }
+
+fn copper_arc(
+    id: u128,
+    start: (f64, f64),
+    mid: (f64, f64),
+    end: (f64, f64),
+    net: u32,
+) -> signex_types::pcb_arc::TrackArc {
+    signex_types::pcb_arc::TrackArc {
+        uuid: Uuid::from_u128(id),
+        start: Point::new(start.0, start.1),
+        mid: Point::new(mid.0, mid.1),
+        end: Point::new(end.0, end.1),
+        width: 0.25,
+        layer: "TopCopper".into(),
+        net,
+        locked: false,
+        end_cap: Default::default(),
+    }
+}
+
+fn through_via(id: u128, x: f64, y: f64, net: u32) -> Via {
+    Via {
+        uuid: Uuid::from_u128(id),
+        position: Point::new(x, y),
+        diameter: 0.6,
+        drill: 0.3,
+        layers: vec!["TopCopper".into(), "BottomCopper".into()],
+        net,
+        via_type: ViaType::Through,
+        locked: false,
+        layer_sizes: None,
+        removed_rings: Vec::new(),
+        unknown_columns: Default::default(),
+        attributes: Default::default(),
+    }
+}
+
+#[test]
+fn trace_chain_stops_symmetrically_at_vias_pads_and_t_junctions() {
+    // Pad1(0,0) -- T1 -- Arc2 -- T3 -- Via(15,0) -- T4 -- T-junction(20,0) -> {T5, T6}
+    let mut b = board(
+        vec![pad_at(1, 0.0, 0.0, 1.0, 1), pad_at(2, 25.0, 0.0, 1.0, 1)],
+        vec![
+            track_at(10, (0.0, 0.0), (5.0, 0.0), 1),
+            track_at(12, (10.0, 0.0), (15.0, 0.0), 1),
+            track_at(13, (15.0, 0.0), (20.0, 0.0), 1),
+            track_at(14, (20.0, 0.0), (25.0, 0.0), 1),
+            track_at(15, (20.0, 0.0), (20.0, 5.0), 1),
+        ],
+    );
+    b.free
+        .arcs
+        .push(copper_arc(11, (5.0, 0.0), (7.5, 1.0), (10.0, 0.0), 1));
+    b.vias.push(through_via(20, 15.0, 0.0, 1));
+
+    let chain_expected = vec![
+        ItemRef::Track(Uuid::from_u128(10)),
+        ItemRef::Track(Uuid::from_u128(12)),
+        ItemRef::Arc(Uuid::from_u128(11)),
+    ];
+    let sorted = |mut v: Vec<ItemRef>| {
+        v.sort();
+        v
+    };
+    let expected = sorted(chain_expected);
+
+    // Every member of the chain yields the exact same chain, stopping at the via.
+    for seed in [
+        ItemRef::Track(Uuid::from_u128(10)),
+        ItemRef::Arc(Uuid::from_u128(11)),
+        ItemRef::Track(Uuid::from_u128(12)),
+    ] {
+        assert_eq!(
+            sorted(trace_chain_items(&b, seed)),
+            expected,
+            "seed {seed:?}"
+        );
+    }
+
+    // Track between the via and the 3-way T-junction does NOT cross either barrier.
+    assert_eq!(
+        trace_chain_items(&b, ItemRef::Track(Uuid::from_u128(13))),
+        vec![ItemRef::Track(Uuid::from_u128(13))]
+    );
+    assert_eq!(
+        trace_chain_items(&b, ItemRef::Track(Uuid::from_u128(14))),
+        vec![ItemRef::Track(Uuid::from_u128(14))]
+    );
+    assert_eq!(
+        trace_chain_items(&b, ItemRef::Track(Uuid::from_u128(15))),
+        vec![ItemRef::Track(Uuid::from_u128(15))]
+    );
+
+    // Physical connection expands across the via and T-junction to include pads.
+    let phys = physical_connection_items(&b, &[ItemRef::Track(Uuid::from_u128(10))]);
+    assert!(phys.contains(&ItemRef::Track(Uuid::from_u128(10))));
+    assert!(phys.contains(&ItemRef::Arc(Uuid::from_u128(11))));
+    assert!(phys.contains(&ItemRef::Track(Uuid::from_u128(12))));
+    assert!(phys.contains(&ItemRef::Via(Uuid::from_u128(20))));
+    assert!(phys.contains(&ItemRef::Track(Uuid::from_u128(13))));
+    assert!(phys.contains(&ItemRef::Track(Uuid::from_u128(14))));
+    assert!(phys.contains(&ItemRef::Track(Uuid::from_u128(15))));
+    assert_eq!(phys.len(), 9, "7 routed items + 2 pads");
+}
+
+#[test]
+fn trace_chain_stops_at_unsplit_mid_span_tap() {
+    let b = board(
+        Vec::new(),
+        vec![
+            track_at(10, (0.0, 0.0), (10.0, 0.0), 1),
+            track_at(11, (5.0, 0.0), (5.0, 5.0), 1),
+        ],
+    );
+    assert_eq!(
+        trace_chain_items(&b, ItemRef::Track(Uuid::from_u128(10))),
+        vec![ItemRef::Track(Uuid::from_u128(10))]
+    );
+    assert_eq!(
+        trace_chain_items(&b, ItemRef::Track(Uuid::from_u128(11))),
+        vec![ItemRef::Track(Uuid::from_u128(11))]
+    );
+    let phys = physical_connection_items(&b, &[ItemRef::Track(Uuid::from_u128(10))]);
+    assert_eq!(phys.len(), 2);
+}
+
+#[test]
+fn unnetted_tracks_and_arcs_expand_through_chain_and_physical_connection() {
+    let mut b = board(
+        vec![pad_at(1, 0.0, 0.0, 1.0, 0), pad_at(2, 50.0, 50.0, 1.0, 0)],
+        vec![
+            track_at(10, (0.0, 0.0), (5.0, 0.0), 0),
+            track_at(12, (10.0, 0.0), (15.0, 0.0), 0),
+            track_at(13, (15.0, 0.0), (20.0, 0.0), 0),
+            // Unrelated net-0 track elsewhere must not be pulled in.
+            track_at(99, (40.0, 40.0), (45.0, 40.0), 0),
+        ],
+    );
+    b.segments[2].layer = "BottomCopper".into();
+    b.free
+        .arcs
+        .push(copper_arc(11, (5.0, 0.0), (7.5, 1.0), (10.0, 0.0), 0));
+    b.vias.push(through_via(20, 15.0, 0.0, 0));
+
+    let chain = trace_chain_items(&b, ItemRef::Track(Uuid::from_u128(10)));
+    assert_eq!(chain.len(), 3);
+    assert!(chain.contains(&ItemRef::Track(Uuid::from_u128(10))));
+    assert!(chain.contains(&ItemRef::Arc(Uuid::from_u128(11))));
+    assert!(chain.contains(&ItemRef::Track(Uuid::from_u128(12))));
+
+    let phys = physical_connection_items(&b, &chain);
+    assert_eq!(
+        phys.len(),
+        6,
+        "3 top segments/arc + via + bottom track + touching pad"
+    );
+    assert!(phys.contains(&ItemRef::Via(Uuid::from_u128(20))));
+    assert!(phys.contains(&ItemRef::Track(Uuid::from_u128(13))));
+    assert!(!phys.contains(&ItemRef::Track(Uuid::from_u128(99))));
+}
+
+#[test]
+fn non_copper_arcs_and_graphic_lines_expand_only_on_matching_layer() {
+    use signex_types::pcb::BoardGraphic;
+    let mut b = board(Vec::new(), Vec::new());
+    let mut silk_arc = copper_arc(30, (0.0, 0.0), (5.0, 2.0), (10.0, 0.0), 0);
+    silk_arc.layer = "TopSilkscreen".into();
+    b.free.arcs.push(silk_arc);
+
+    let line1 = BoardGraphic {
+        uuid: Uuid::from_u128(31),
+        graphic_type: "line".into(),
+        layer: "TopSilkscreen".into(),
+        width: 0.15,
+        start: Some(Point::new(10.0, 0.0)),
+        end: Some(Point::new(10.0, 10.0)),
+        center: None,
+        radius: 0.0,
+        points: Vec::new(),
+        text: String::new(),
+        font_size: 0.0,
+        locked: false,
+        end_cap: Default::default(),
+    };
+    let line_other_layer = BoardGraphic {
+        uuid: Uuid::from_u128(32),
+        layer: "BottomSilkscreen".into(),
+        ..line1.clone()
+    };
+    let line_disconnected = BoardGraphic {
+        uuid: Uuid::from_u128(33),
+        start: Some(Point::new(30.0, 0.0)),
+        end: Some(Point::new(40.0, 0.0)),
+        ..line1.clone()
+    };
+    b.graphics
+        .extend([line1, line_other_layer, line_disconnected]);
+
+    let found = crate::connected_layer_primitives(&b, &[ItemRef::Arc(Uuid::from_u128(30))]);
+    assert_eq!(found.len(), 2);
+    assert!(found.contains(&ItemRef::Arc(Uuid::from_u128(30))));
+    assert!(found.contains(&ItemRef::Graphic {
+        graphic: Uuid::from_u128(31),
+        kind: crate::PickKind::of_graphic(signex_types::pcb_graphic::BoardGraphicKind::Line),
+    }));
+}

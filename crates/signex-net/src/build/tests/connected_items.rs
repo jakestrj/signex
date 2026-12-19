@@ -277,3 +277,100 @@ fn a_wire_seed_picks_up_a_net_label_mid_span_on_it() {
         vec![item(1, SelectedKind::Wire), item(2, SelectedKind::Label)]
     );
 }
+
+#[test]
+fn physically_connected_items_stays_on_touching_wires_without_jumping_same_name_islands() {
+    let mut sheet = empty_sheet();
+    // Island 1: two wires joined by a corner + a T-junction wire + label "SDA"
+    sheet.wires.push(wire_at(1, pt(0.0, 0.0), pt(10.0, 0.0)));
+    sheet.wires.push(wire_at(2, pt(10.0, 0.0), pt(10.0, 10.0)));
+    sheet.wires.push(wire_at(3, pt(5.0, 0.0), pt(5.0, 5.0)));
+    sheet.junctions.push(Junction {
+        uuid: id(4),
+        position: pt(5.0, 0.0),
+        ..Default::default()
+    });
+    let mut l1 = label("SDA", pt(2.5, 0.0), LabelType::Net);
+    l1.uuid = id(11);
+    sheet.labels.push(l1);
+
+    // Island 2: physically separate wire sharing the same net name "SDA"
+    sheet.wires.push(wire_at(5, pt(50.0, 0.0), pt(60.0, 0.0)));
+    let mut l2 = label("SDA", pt(50.0, 0.0), LabelType::Net);
+    l2.uuid = id(12);
+    sheet.labels.push(l2);
+
+    // Stage 1: physically connected primitives only (no jump to Island 2)
+    let phys = sorted(physically_connected_items(
+        &sheet,
+        item(1, SelectedKind::Wire),
+    ));
+    assert_eq!(
+        phys,
+        vec![
+            item(1, SelectedKind::Wire),
+            item(2, SelectedKind::Wire),
+            item(3, SelectedKind::Wire),
+            item(4, SelectedKind::Junction),
+            item(11, SelectedKind::Label),
+        ]
+    );
+
+    // Stage 2: logical net pulls in Island 2 as well
+    let logical = sorted(connected_net_items(&sheet, item(1, SelectedKind::Wire)));
+    assert_eq!(
+        logical,
+        vec![
+            item(1, SelectedKind::Wire),
+            item(2, SelectedKind::Wire),
+            item(3, SelectedKind::Wire),
+            item(4, SelectedKind::Junction),
+            item(5, SelectedKind::Wire),
+            item(11, SelectedKind::Label),
+            item(12, SelectedKind::Label),
+        ]
+    );
+}
+
+#[test]
+fn harness_wires_expand_to_connected_harness_wire_chain() {
+    use signex_types::schematic::HarnessWire;
+    let mut sheet = empty_sheet();
+    sheet.harness.wires.push(HarnessWire {
+        uuid: id(40),
+        start: pt(0.0, 0.0),
+        end: pt(10.0, 0.0),
+        locked: false,
+    });
+    sheet.harness.wires.push(HarnessWire {
+        uuid: id(41),
+        start: pt(10.0, 0.0),
+        end: pt(10.0, 10.0),
+        locked: false,
+    });
+    sheet.harness.wires.push(HarnessWire {
+        uuid: id(42),
+        start: pt(40.0, 0.0),
+        end: pt(50.0, 0.0),
+        locked: false,
+    });
+
+    let expected = vec![
+        item(40, SelectedKind::HarnessWire),
+        item(41, SelectedKind::HarnessWire),
+    ];
+    assert_eq!(
+        sorted(physically_connected_items(
+            &sheet,
+            item(40, SelectedKind::HarnessWire)
+        )),
+        expected
+    );
+    assert_eq!(
+        sorted(connected_net_items(
+            &sheet,
+            item(40, SelectedKind::HarnessWire)
+        )),
+        expected
+    );
+}

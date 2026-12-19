@@ -249,6 +249,15 @@ impl PcbSelectionState {
         self.selection.apply_marquee(&hits, mode)
     }
 
+    /// Items currently selectable on `board` under the active layer view.
+    pub fn selectable_set(&mut self, board: &PcbBoard) -> HashSet<ItemRef> {
+        self.ensure_index(board);
+        self.index
+            .iter()
+            .flat_map(|index| index.items().map(|i| i.item))
+            .collect()
+    }
+
     /// Select exactly those of `items` the view lets be picked (a
     /// violation's items #2222, a cross selection #1312): an item on a
     /// hidden layer, or not on the board, is left out (#2223). A footprint's

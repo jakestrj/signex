@@ -195,6 +195,14 @@ impl Signex {
     /// Step to the next or previous member of the highlighted net, across
     /// sheets, opening each sheet it is on.
     pub(crate) fn step_net_highlight(&mut self, forward: bool) -> Task<Message> {
+        if forward && self.has_active_pcb() {
+            if let Some(task) = self.toggle_board_tool_pause() {
+                return task;
+            }
+            if self.expand_pcb_selection_tab() {
+                return Task::none();
+            }
+        }
         let Some(project) = self
             .document_view
             .net_nav
@@ -202,6 +210,9 @@ impl Signex {
             .as_ref()
             .map(|h| h.project)
         else {
+            if forward && self.expand_schematic_selection_tab() {
+                return Task::none();
+            }
             crate::diagnostics::log_info(messages::nothing_highlighted());
             return Task::none();
         };
