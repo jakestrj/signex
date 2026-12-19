@@ -258,6 +258,12 @@ impl Signex {
             }
         };
         let stopped = legs.first().and_then(|leg| leg.stopped_at);
+        let stopped_note = stopped.map(|p| {
+            let short_mm = (at.x - p.x).hypot(at.y - p.y);
+            format!(
+                "Interactive Routing: stopped short of obstacle ({short_mm:.3} mm from cursor)"
+            )
+        });
         let joined = end.joins.filter(|_| stopped.is_none()).map(|pad| {
             let line = joined_line(i18n, board, &pad, style.net);
             ((pad.footprint, pad.pad, style.net), line)
@@ -284,8 +290,9 @@ impl Signex {
                     .joined_lines
                     .extend(joined.as_ref().map(|(_, line)| line.clone()));
             }
-            // The status bar says which pad took the route's net.
-            session.note = joined.map(|(_, line)| line);
+            // The status bar says which pad took the route's net, or why the
+            // leg stopped short of an obstacle.
+            session.note = joined.map(|(_, line)| line).or(stopped_note);
         }
         self.refresh_route_gloss();
         if terminates {
@@ -458,6 +465,7 @@ impl Signex {
                             frozen: snap.gloss_frozen,
                             laid: snap.gloss_laid,
                             cache: None,
+                            skip: None,
                         };
                         router.joined = snap.joined;
                         router.joined_lines = snap.joined_lines;
@@ -627,6 +635,14 @@ impl Signex {
             };
             commands.push(join);
         }
+        let pushed_count = landing.shoved.len();
+        let mut pushed_nets: Vec<u32> = Vec::new();
+        for seg in &landing.shoved {
+            if seg.net != 0 && !pushed_nets.contains(&seg.net) {
+                pushed_nets.push(seg.net);
+            }
+        }
+        let pushed_net_count = pushed_nets.len();
         let expected_revision = router.revision;
         let label = t!(self.ui_state.i18n, session.tool.name()).into_string();
         let step = CheckedStep {
@@ -656,6 +672,15 @@ impl Signex {
         }
         if say_dropped {
             self.say_gloss_dropped(&path);
+        }
+        if pushed_count > 0 {
+            let board_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            crate::diagnostics::log_info(format!(
+                "{board_name}: pushed {pushed_count} track segment(s) on {pushed_net_count} net(s)"
+            ));
         }
         self.say_loops_removed(&path, removed.len());
         if self.active_tab_path().as_deref() != Some(path.as_path()) {
@@ -945,6 +970,38 @@ impl Signex {
             .unwrap_or_default()
     }
 
+    /// Pushed/shoved victim tracks (committed draft + active lookahead leg),
+    /// rendered distinctly from the active route's own copper.
+    pub(crate) fn router_shoved_shapes(&self) -> Vec<pcb_geom::Shape> {
+        let Some(session) = self.own_board_tool() else {
+            return Vec::new();
+        };
+        let Some(router) = session.router.as_ref() else {
+            return Vec::new();
+        };
+        let drawn = router.gloss.drawn().unwrap_or(&router.draft);
+        let mut out: Vec<pcb_geom::Shape> = drawn
+            .shoved
+            .iter()
+            .filter_map(|t| pcb_geom::track_shape(t).ok())
+            .collect();
+        if let Some(held) = self.current_router_preview()
+            && let Some(leg) = &held.leg
+        {
+            out.extend(
+                leg.shoved
+                    .iter()
+                    .filter_map(|t| pcb_geom::track_shape(t).ok()),
+            );
+        }
+        out
+    }
+
+    /// Where the current preview leg stopped short of an obstacle, if any.
+    pub(crate) fn router_stopped_point(&self) -> Option<Point> {
+        self.current_router_preview()?.leg.as_ref()?.stopped_at
+    }
+
     /// The pointer-tracking look-ahead preview leg shapes (styled distinctly
     /// from committed draft segments).
     pub(crate) fn router_lookahead_shapes(&self) -> Vec<pcb_geom::Shape> {
@@ -1093,10 +1150,11 @@ pub(super) fn walk_rules<'a>(
     }
 }
 
-/// A draft's tracks, vias and pushed tracks, drawn into `preview`.
+/// A draft's own tracks and vias, drawn into `preview`. Shoved tracks are
+/// painted separately via `router_shoved_shapes` so push victims stay
+/// visually distinct from the active route.
 fn draw_into(draft: &RouteDraft, preview: &mut PcbBoard) {
     preview.segments.extend(draft.tracks.iter().cloned());
-    preview.segments.extend(draft.shoved.iter().cloned());
     preview.vias.extend(draft.vias.iter().cloned());
 }
 

@@ -331,7 +331,23 @@ fn route_rules(
     };
     let mut out = Vec::new();
     let class_width = class.is_some_and(|c| c.trace_width > 0.0);
-    let (source, rule) = physical(class_width, LimitKind::MinTrackWidth);
+    let width_limit_kind = match (
+        rules.written_limit(LimitKind::MinTrackWidth, net, layers),
+        rules.written_limit(LimitKind::MaxTrackWidth, net, layers),
+    ) {
+        (Some((min_nm, _)), _)
+            if (sizes.width.0 - pcb_geom::nm_to_mm(min_nm)).abs() < 1e-6 =>
+        {
+            LimitKind::MinTrackWidth
+        }
+        (_, Some((max_nm, _)))
+            if (sizes.width.0 - pcb_geom::nm_to_mm(max_nm)).abs() < 1e-6 =>
+        {
+            LimitKind::MaxTrackWidth
+        }
+        _ => LimitKind::MinTrackWidth,
+    };
+    let (source, rule) = physical(class_width, width_limit_kind);
     out.push(RuleFacts {
         kind: RuleKind::Width,
         value: mm(sizes.width.0),
@@ -356,7 +372,19 @@ fn route_rules(
             rule: None,
         });
     }
-    let (source, rule) = physical(false, LimitKind::MinViaDiameter);
+    let via_limit_kind = match (
+        rules.written_limit(LimitKind::MinViaDiameter, net, layers),
+        rules.written_limit(LimitKind::MinViaDrill, net, layers),
+    ) {
+        (None, Some(_)) => LimitKind::MinViaDrill,
+        (_, Some((drill_nm, _)))
+            if (sizes.via.0.drill - pcb_geom::nm_to_mm(drill_nm)).abs() < 1e-6 =>
+        {
+            LimitKind::MinViaDrill
+        }
+        _ => LimitKind::MinViaDiameter,
+    };
+    let (source, rule) = physical(false, via_limit_kind);
     let via_set = page.overrides.via_diameter_mm.is_some() || page.overrides.via_hole_mm.is_some();
     out.push(RuleFacts {
         kind: RuleKind::Via,

@@ -275,6 +275,8 @@ impl Signex {
         highlight.measure = self.board_measure_line();
         highlight.blocked = self.router_blocked_shapes();
         highlight.obstacles = self.router_obstacle_shapes();
+        highlight.shoved = self.router_shoved_shapes();
+        highlight.stopped = self.router_stopped_point();
         highlight.lookahead = self.router_lookahead_shapes();
         // The routing page's clearance boundary and length gauge (#3497).
         let (clearance, gauge) = self.router_clearance_and_gauge();

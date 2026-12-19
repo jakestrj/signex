@@ -19,7 +19,7 @@ use std::path::Path;
 use pcb_geom::{CopperItem, ZoneFills};
 use signex_drc::DrcRules;
 use signex_engine::pcb::route::{
-    GlossAsk, RouteDraft, RouteGloss, RoutedLeg, checked_gloss_with_fills,
+    GlossAsk, GlossSkip, RouteDraft, RouteGloss, RoutedLeg, checked_gloss_with_fills, gloss_skip,
 };
 use signex_i18n::{ids, t};
 use signex_types::corner::CornerMode;
@@ -41,6 +41,9 @@ pub struct RouteGlossState {
     pub laid: BTreeMap<Uuid, CornerMode>,
     /// The glossed copy of the draft made after the last click.
     pub cache: Option<GlossCache>,
+    /// Why the last gloss attempt was skipped outright (e.g. single half of a
+    /// diff pair), surfaced to the user instead of silently doing nothing.
+    pub skip: Option<GlossSkip>,
 }
 
 /// The glossed draft of the last click and the inputs it was made on.
@@ -179,7 +182,7 @@ impl Signex {
             let router = session.router.as_ref()?;
             let efforts = self.gloss_efforts(session.tool);
             if efforts.is_off() || router.bus.is_some() {
-                return Some(None);
+                return Some((None, None));
             }
             let engine = self.document_state.board_engine(&session.path)?;
             let revision = engine.revision();
@@ -187,27 +190,38 @@ impl Signex {
             let fills_key = (session.path.clone(), revision);
             let board_fills = self.interaction_state.pcb_ratsnest.fills_for(&fills_key);
             let classes = self.board_net_classes(&session.path);
-            let inputs = GlossInputs {
-                board,
-                board_fills,
-                rules: &router.rules,
-                classes,
-                efforts,
-                frozen: router.gloss.frozen.unwrap_or_default(),
-                laid: &router.gloss.laid,
-                pinned: click_pins(board, &session.points, &router.joined),
+            let skip = gloss_skip(board, &router.draft, efforts, classes);
+            let drawn = if skip.is_some() {
+                None
+            } else {
+                let inputs = GlossInputs {
+                    board,
+                    board_fills,
+                    rules: &router.rules,
+                    classes,
+                    efforts,
+                    frozen: router.gloss.frozen.unwrap_or_default(),
+                    laid: &router.gloss.laid,
+                    pinned: click_pins(board, &session.points, &router.joined),
+                };
+                checked_route_gloss(&inputs, &router.draft)
             };
-            let drawn = checked_route_gloss(&inputs, &router.draft);
-            Some(Some(GlossCache {
-                revision,
-                draft_gen: router.draft_gen,
-                efforts,
-                classes: classes.to_vec(),
-                drawn,
-            }))
+            Some((
+                skip,
+                Some(GlossCache {
+                    revision,
+                    draft_gen: router.draft_gen,
+                    efforts,
+                    classes: classes.to_vec(),
+                    drawn,
+                }),
+            ))
         })();
-        if let (Some(cache), Some(router)) = (made, self.own_router_mut()) {
+        if let (Some((skip, cache)), Some(router)) = (made, self.own_router_mut()) {
+            router.gloss.skip = skip;
             router.gloss.cache = cache;
+        } else if let Some(router) = self.own_router_mut() {
+            router.gloss.skip = None;
         }
     }
 

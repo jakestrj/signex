@@ -35,6 +35,11 @@ pub struct Highlight {
     pub blocked: Vec<Shape>,
     /// Offending copper/keepout obstacles colliding with a blocked route leg.
     pub obstacles: Vec<Shape>,
+    /// Tracks pushed aside by Shove (committed draft + active lookahead leg),
+    /// styled distinctly from the active route's own copper.
+    pub shoved: Vec<Shape>,
+    /// Where a StopAtObstacle leg stopped short of the pointer (mm).
+    pub stopped: Option<signex_types::pcb::Point>,
     /// Pointer-tracking look-ahead preview leg (styled distinctly from committed draft).
     pub lookahead: Vec<Shape>,
     /// The clearance boundary round the route being drawn (#3497).
@@ -117,6 +122,10 @@ impl canvas::Program<Message> for HighlightLayer<'_> {
             }
         }
         let error = crate::render_config::to_iced(&canvas.canvas_colors.drc_error);
+        let warn = Color::from_rgb8(230, 162, 48);
+        for shape in &canvas.highlight.shoved {
+            paint(&mut frame, shape, &camera, view, view_nm, warn, 0.28, 1.5);
+        }
         for shape in &canvas.highlight.obstacles {
             paint(&mut frame, shape, &camera, view, view_nm, error, 0.25, 2.0);
         }
@@ -128,6 +137,9 @@ impl canvas::Program<Message> for HighlightLayer<'_> {
         }
         for shape in &canvas.highlight.clearance {
             paint(&mut frame, shape, &camera, view, view_nm, accent, 0.06, 1.0);
+        }
+        if let Some(at) = canvas.highlight.stopped {
+            paint_stopped(&mut frame, &camera, at, warn);
         }
         if let Some(snap) = canvas.highlight.snap {
             paint_snap(&mut frame, &camera, view, snap, accent);
@@ -318,6 +330,28 @@ fn paint_ruler(
     for end in [a, b] {
         frame.stroke(&Path::circle(end, 4.0), stroke);
     }
+}
+
+/// Crisp stop marker at the point a `StopAtObstacle` leg halted short.
+fn paint_stopped(
+    frame: &mut canvas::Frame,
+    camera: &BoardCamera,
+    at: signex_types::pcb::Point,
+    color: Color,
+) {
+    let center = camera.world_to_screen(Point::new(at.x as f32, at.y as f32));
+    let r = 6.0_f32;
+    let ring = Path::circle(center, r);
+    frame.fill(&ring, Color { a: 0.25, ..color });
+    frame.stroke(&ring, Stroke::default().with_width(1.8).with_color(color));
+    let d = 3.2_f32;
+    let cross = Path::new(|b| {
+        b.move_to(Point::new(center.x - d, center.y - d));
+        b.line_to(Point::new(center.x + d, center.y + d));
+        b.move_to(Point::new(center.x - d, center.y + d));
+        b.line_to(Point::new(center.x + d, center.y - d));
+    });
+    frame.stroke(&cross, Stroke::default().with_width(1.5).with_color(color));
 }
 
 /// The length gauge (#3497): its line beside the pointer, below right.
