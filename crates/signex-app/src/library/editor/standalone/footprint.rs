@@ -62,7 +62,16 @@ pub fn view_footprint<'a>(
     // The canvas fills the tab: layer visibility lives in the Layers dock
     // panel, and the cursor and pad summary in the global status bar
     // (`footprint::status`), so nothing sits under the canvas (#2262).
-    let canvas_area = view_footprint_canvas(editor, tokens, (bg, grid), mirror_card, grid_visible);
+    // In 3D mode, render the interactive 3D preview instead of the 2D canvas.
+    let canvas_area = match editor.gui.state.mode {
+        EditorMode::View3d => crate::library::editor::footprint::preview3d::view_with_tokens(
+            editor.primitive(),
+            tokens,
+        ),
+        EditorMode::Normal | EditorMode::Sketch => {
+            view_footprint_canvas(editor, tokens, (bg, grid), mirror_card, grid_visible)
+        }
+    };
 
     // Active bar floats OVER the canvas via Stack so the canvas
     // drawing area extends edge-to-edge behind it instead of being
