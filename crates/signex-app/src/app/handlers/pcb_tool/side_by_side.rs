@@ -59,7 +59,7 @@ impl Signex {
                 router.refused = true;
             }
             let line = t!(self.ui_state.i18n, ids::PCB_ROUTE_STALE, "why" => why);
-            crate::diagnostics::log_warning(line.into_string());
+            self.note_board_tool(line.into_string());
             return;
         }
         match self.bus_leg(anchor, at) {
@@ -221,12 +221,12 @@ impl Signex {
         nets
     }
 
-    /// Say in Messages why `tool` did nothing.
-    fn say_route_refused(&self, tool: BoardPlaceTool, why: String) {
+    /// Say in Messages and the status bar why `tool` did nothing.
+    fn say_route_refused(&mut self, tool: BoardPlaceTool, why: String) {
         let i18n = &self.ui_state.i18n;
         let name = t!(i18n, tool.name()).into_string();
         let line = t!(i18n, ids::PCB_ROUTE_REFUSED, "tool" => name, "why" => why);
-        crate::diagnostics::log_warning(line.into_string());
+        self.note_board_tool(line.into_string());
     }
 
     /// Every member's tracks along the centre line with a straight leg to

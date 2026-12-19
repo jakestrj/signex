@@ -450,3 +450,29 @@ fn layer_tab_updates_floating_via_target_before_click() {
     assert!(board.segments.iter().any(|s| s.layer == "TopCopper"));
     assert!(board.segments.iter().any(|s| s.layer == "BottomCopper"));
 }
+
+#[test]
+fn quick_route_pending_via_refuses_other_net_pad() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_with_layers(
+        dir.path(),
+        four_signal_layers(),
+        vec![
+            pad(1, 0.0, 0.0, Some((1, "A")), "TopCopper"),
+            pad(2, 5.0, 0.0, Some((2, "B")), "BottomCopper"),
+        ],
+    );
+    let before = live(&app, &path);
+    run(&mut app, "place_board_quick_route");
+    click(&mut app, 0.0, 0.0);
+    layer_wheel(&mut app, 5.0, 0.0, false);
+    click(&mut app, 5.0, 0.0);
+    assert_eq!(live(&app, &path), before, "no via placed on another net");
+    let note = app
+        .interaction_state
+        .pcb_tool
+        .as_ref()
+        .and_then(|s| s.note.as_deref())
+        .unwrap_or_default();
+    assert!(!note.is_empty(), "status bar explains the refusal");
+}

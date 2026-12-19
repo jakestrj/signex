@@ -282,6 +282,7 @@ impl Signex {
             }
         };
         out.aimed = draw::track_run(key.anchor, key.cursor, key.corner, style, Uuid::nil);
+        out.obstacles = super::router::blocked_obstacles(board, router, key.revision, &out.aimed);
         out.refused = Some(why);
         out
     }
@@ -371,6 +372,12 @@ impl Signex {
         };
         let stopped = legs.first().and_then(|leg| leg.stopped_at);
         let reached = stopped.unwrap_or(at);
+        let stopped_note = stopped.map(|p| {
+            let short_mm = (at.x - p.x).hypot(at.y - p.y);
+            format!(
+                "Interactive Routing: stopped short of obstacle ({short_mm:.3} mm from cursor)"
+            )
+        });
         let joined = end.joins.filter(|_| stopped.is_none()).map(|pad| {
             let line = joined_line(i18n, board, &pad, style.net);
             ((pad.footprint, pad.pad, style.net), line)
@@ -440,7 +447,7 @@ impl Signex {
                     .joined_lines
                     .extend(joined.as_ref().map(|(_, line)| line.clone()));
             }
-            session.note = joined.map(|(_, line)| line);
+            session.note = joined.map(|(_, line)| line).or(stopped_note);
         }
 
         self.activate_copper_layer(pending.target_layer);
@@ -451,6 +458,14 @@ impl Signex {
     /// armed: places the via at `anchor`, switches to `pending.target_layer`,
     /// and continues routing there.
     fn router_place_pending_via_at_anchor(&mut self, anchor: Point, pending: PendingVia) {
+        if let Err(why) = self.recheck_route() {
+            if let Some(router) = self.own_router_mut() {
+                router.refused = true;
+            }
+            let line = t!(self.ui_state.i18n, ids::PCB_ROUTE_STALE, "why" => why);
+            self.note_board_tool(line.into_string());
+            return;
+        }
         let Some((board, session)) = self.active_pcb().zip(self.own_board_tool()) else {
             return;
         };
@@ -694,6 +709,14 @@ impl Signex {
     /// `pending.leg_layer` (if moved) + via to `router.draft` and continues
     /// routing on `pending.target_layer` (without ending the route).
     pub(super) fn quick_route_place_pending_via(&mut self, at: Point, pending: PendingVia) {
+        if let Err(why) = self.recheck_route() {
+            if let Some(router) = self.own_router_mut() {
+                router.refused = true;
+            }
+            let line = t!(self.ui_state.i18n, ids::PCB_ROUTE_STALE, "why" => why);
+            self.note_board_tool(line.into_string());
+            return;
+        }
         let Some((board, session)) = self.active_pcb().zip(self.own_board_tool()) else {
             return;
         };
@@ -706,12 +729,31 @@ impl Signex {
         let defaults = &self.interaction_state.pcb_tool_defaults;
         let classes = self.track_tool_net_classes();
         let corner = self.interaction_state.board_corner_rule();
+        let route_mode = self.interaction_state.route_mode;
+        let i18n = &self.ui_state.i18n;
 
         if self.clicks_run_end(at, anchor) {
             let net = session.route.map_or(0, |r| r.net);
             let mut via = defaults.via(board, Uuid::now_v7(), anchor);
             via.net = net;
+            let via = self.page_via(board, via, (pending.leg_layer, pending.target_layer));
             let via = rule_via(via, &router.rules);
+            if let Some(line) =
+                via_other_net_refusal(i18n, board, &via, net, BoardPlaceTool::QuickRoute)
+            {
+                self.note_board_tool(line);
+                return;
+            }
+            if route_mode != RouteMode::IgnoreObstacles {
+                let rules = &router.rules;
+                let clearance = |a: &CopperItem, b: &CopperItem| rules.clearance_between(a, b);
+                let route_rules = walk_rules(board, &clearance, rules, corner);
+                if let Err(refusal) = via_fits(board, &router.draft, &via, &route_rules) {
+                    let line = t!(i18n, refusal_line(refusal));
+                    self.note_board_tool(line.into_string());
+                    return;
+                }
+            }
             self.push_route_undo();
             if let Some(session) = self.own_board_tool_mut() {
                 if let Some(router) = session.router.as_mut() {
@@ -719,6 +761,7 @@ impl Signex {
                         via: Some(via),
                         ..RoutedLeg::default()
                     });
+                    router.refused = false;
                 }
                 if let Some(route) = session.route.as_mut() {
                     route.layer = pending.target_layer;
@@ -740,14 +783,37 @@ impl Signex {
             pending.leg_layer,
             classes,
         );
+        let from = session.route.map_or(pending.leg_layer, |route| route.layer);
+        let start_via = start_via
+            .map(|via| self.page_via(board, via, (from, pending.leg_layer)))
+            .map(|via| rule_via(via, &router.rules));
         let leg = RoutedLeg {
             tracks: draw::track_run(anchor, at, corner, style, Uuid::now_v7),
-            via: start_via.map(|via| rule_via(via, &router.rules)),
+            via: start_via,
             ..RoutedLeg::default()
         };
         let mut via = defaults.via(board, Uuid::now_v7(), at);
         via.net = style.net;
+        let via = self.page_via(board, via, (pending.leg_layer, pending.target_layer));
         let via = rule_via(via, &router.rules);
+        if let Some(line) =
+            via_other_net_refusal(i18n, board, &via, style.net, BoardPlaceTool::QuickRoute)
+        {
+            self.note_board_tool(line);
+            return;
+        }
+        if route_mode != RouteMode::IgnoreObstacles {
+            let mut draft_after = router.draft.clone();
+            draft_after.add(leg.clone());
+            let rules = &router.rules;
+            let clearance = |a: &CopperItem, b: &CopperItem| rules.clearance_between(a, b);
+            let route_rules = walk_rules(board, &clearance, rules, corner);
+            if let Err(refusal) = via_fits(board, &draft_after, &via, &route_rules) {
+                let line = t!(i18n, refusal_line(refusal));
+                self.note_board_tool(line.into_string());
+                return;
+            }
+        }
         style.layer = pending.target_layer;
 
         self.push_route_undo();
@@ -763,6 +829,7 @@ impl Signex {
                     via: Some(via),
                     ..RoutedLeg::default()
                 });
+                router.refused = false;
             }
         }
         self.activate_copper_layer(pending.target_layer);
@@ -842,7 +909,7 @@ impl Signex {
                 router.refused = true;
             }
             let line = t!(self.ui_state.i18n, ids::PCB_ROUTE_STALE, "why" => why);
-            crate::diagnostics::log_warning(line.into_string());
+            self.note_board_tool(line.into_string());
             return;
         }
         let Some((board, session)) = self.active_pcb().zip(self.own_board_tool()) else {
@@ -878,7 +945,7 @@ impl Signex {
                     let i18n = &self.ui_state.i18n;
                     let name = t!(i18n, tool.name()).into_string();
                     let line = t!(i18n, ids::PCB_ROUTE_REFUSED, "tool" => name, "why" => refusal.to_string());
-                    crate::diagnostics::log_warning(line.into_string());
+                    self.note_board_tool(line.into_string());
                     return;
                 }
             }
