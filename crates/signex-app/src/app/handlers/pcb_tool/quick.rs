@@ -59,7 +59,7 @@ impl Signex {
                 if let Some(router) = session.router.as_mut() {
                     // Glossed when it lands, with no drawn copy (#3498).
                     router.gloss.record(&leg, corner.mode);
-                    router.draft.add(leg);
+                    router.add_leg(leg);
                 }
             }
         }

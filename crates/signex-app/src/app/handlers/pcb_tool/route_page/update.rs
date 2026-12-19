@@ -375,10 +375,17 @@ impl Signex {
             return;
         }
         let start = session.points.first().copied();
+        let dropped = session.router.as_ref().map_or(0, |r| r.draft.tracks.len());
         if let Some(router) = self.own_router_mut() {
             router.draft = RouteDraft::default();
+            router.bump_draft();
             router.joined.clear();
             router.joined_lines.clear();
+        }
+        if dropped > 0 {
+            crate::diagnostics::log_info(format!(
+                "Route as pair: dropped {dropped} uncommitted single-ended segment(s)"
+            ));
         }
         self.arm_board_tool(BoardPlaceTool::DiffPairRouting);
         if let Some(start) = start {

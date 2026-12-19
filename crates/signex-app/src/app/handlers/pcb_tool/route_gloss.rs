@@ -48,8 +48,8 @@ pub struct RouteGlossState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlossCache {
     pub revision: u64,
+    pub draft_gen: u64,
     pub efforts: RouteGloss,
-    pub draft: RouteDraft,
     pub classes: Vec<NetClass>,
     pub drawn: Option<RouteDraft>,
 }
@@ -200,8 +200,8 @@ impl Signex {
             let drawn = checked_route_gloss(&inputs, &router.draft);
             Some(Some(GlossCache {
                 revision,
+                draft_gen: router.draft_gen,
                 efforts,
-                draft: router.draft.clone(),
                 classes: classes.to_vec(),
                 drawn,
             }))
@@ -222,19 +222,14 @@ impl Signex {
         };
         if let Some(router) = self.own_router_mut() {
             let prev = router.gloss.cache.take();
-            let (efforts, draft, classes, drawn) = match prev {
-                Some(cache) => (cache.efforts, cache.draft, cache.classes, cache.drawn),
-                None => (
-                    RouteGloss::default(),
-                    router.draft.clone(),
-                    Vec::new(),
-                    None,
-                ),
+            let (draft_gen, efforts, classes, drawn) = match prev {
+                Some(cache) => (cache.draft_gen, cache.efforts, cache.classes, cache.drawn),
+                None => (router.draft_gen, RouteGloss::default(), Vec::new(), None),
             };
             router.gloss.cache = Some(GlossCache {
                 revision,
+                draft_gen,
                 efforts,
-                draft,
                 classes,
                 drawn,
             });
@@ -291,8 +286,8 @@ impl Signex {
         let classes = self.board_net_classes(&session.path);
         if let Some(cache) = router.gloss.cache.as_ref().filter(|cache| {
             cache.revision == revision
+                && cache.draft_gen == router.draft_gen
                 && cache.efforts == efforts
-                && cache.draft == router.draft
                 && cache.classes.as_slice() == classes
         }) {
             return cache.drawn.clone();

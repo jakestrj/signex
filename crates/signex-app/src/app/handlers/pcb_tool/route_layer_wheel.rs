@@ -426,10 +426,10 @@ impl Signex {
             if let Some(router) = session.router.as_mut() {
                 for l in legs {
                     router.gloss.record(&l, corner.mode);
-                    router.draft.add(l);
+                    router.add_leg(l);
                 }
                 if let Some(via) = extra_via {
-                    router.draft.add(RoutedLeg {
+                    router.add_leg(RoutedLeg {
                         via: Some(via),
                         ..RoutedLeg::default()
                     });
@@ -485,7 +485,7 @@ impl Signex {
         self.push_route_undo();
         if let Some(session) = self.own_board_tool_mut() {
             if let Some(router) = session.router.as_mut() {
-                router.draft.add(RoutedLeg {
+                router.add_leg(RoutedLeg {
                     via: Some(via),
                     ..RoutedLeg::default()
                 });
@@ -715,7 +715,7 @@ impl Signex {
             self.push_route_undo();
             if let Some(session) = self.own_board_tool_mut() {
                 if let Some(router) = session.router.as_mut() {
-                    router.draft.add(RoutedLeg {
+                    router.add_leg(RoutedLeg {
                         via: Some(via),
                         ..RoutedLeg::default()
                     });
@@ -758,8 +758,8 @@ impl Signex {
             session.cursor = Some(at);
             if let Some(router) = session.router.as_mut() {
                 router.gloss.record(&leg, corner.mode);
-                router.draft.add(leg);
-                router.draft.add(RoutedLeg {
+                router.add_leg(leg);
+                router.add_leg(RoutedLeg {
                     via: Some(via),
                     ..RoutedLeg::default()
                 });
@@ -917,6 +917,7 @@ impl Signex {
                 route.layer = pending.target_layer;
             }
             if let Some(router) = session.router.as_mut() {
+                let mut bumped = false;
                 if let Some(bus) = router.bus.as_mut() {
                     let start_vias = std::mem::take(&mut bus.start_vias);
                     for v in start_vias {
@@ -926,6 +927,10 @@ impl Signex {
                     router.draft.vias.extend(vias);
                     bus.members = next_members;
                     bus.style.layer = pending.target_layer;
+                    bumped = true;
+                }
+                if bumped {
+                    router.bump_draft();
                 }
                 router.refused = false;
             }

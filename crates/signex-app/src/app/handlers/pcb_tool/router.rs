@@ -39,13 +39,14 @@ use crate::app::Signex;
 use crate::app::pcb_tools::BoardPlaceTool;
 use crate::app::state::pcb_edit::CheckedStep;
 
-/// Cached [`RouteIndex`] for a `(board_revision, draft)` pair so pointer
-/// moves reuse the board's spatial index instead of cloning `PcbBoard` and
-/// bulk-loading the R-tree on every cursor event.
+/// Cached [`RouteIndex`] for a `(board_revision, draft_gen)` pair so pointer
+/// moves reuse the board's spatial index instead of cloning `PcbBoard`,
+/// bulk-loading the R-tree, or structurally comparing `RouteDraft` on every
+/// cursor event.
 #[derive(Debug, Clone)]
 pub struct CachedRouteIndex {
     pub revision: u64,
-    pub draft: RouteDraft,
+    pub draft_gen: u64,
     pub index: Arc<RouteIndex>,
 }
 
@@ -61,6 +62,9 @@ impl PartialEq for CachedRouteIndex {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RouterState {
     pub draft: RouteDraft,
+    /// Monotonic generation bumped whenever `draft` mutates, avoiding full
+    /// structural `RouteDraft` clones/comparisons on every pointer move.
+    pub draft_gen: u64,
     pub rules: DrcRules,
     pub revision: u64,
     /// Landing the draft was refused once: the next Esc discards it.
@@ -85,14 +89,31 @@ pub struct RouterState {
     pub undo_stack: Vec<RouteStepSnapshot>,
 }
 
+impl RouterState {
+    /// Record a mutation to `self.draft` so caches keyed by `draft_gen`
+    /// invalidate cleanly.
+    pub(super) fn bump_draft(&mut self) {
+        self.draft_gen = self.draft_gen.wrapping_add(1);
+    }
+
+    /// Append `leg` to `self.draft` and advance `draft_gen`.
+    pub(super) fn add_leg(&mut self, leg: RoutedLeg) {
+        self.draft.add(leg);
+        self.bump_draft();
+    }
+}
+
 /// Snapshot of a routing session before one leg/via click, restored by
 /// Backspace (`remove_last_vertex` / `undo_last_segment`).
+/// Gloss cache is intentionally omitted since popping immediately calls
+/// `refresh_route_gloss()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RouteStepSnapshot {
     pub points: Vec<Point>,
     pub route: Option<TrackStyle>,
     pub draft: RouteDraft,
-    pub gloss: RouteGlossState,
+    pub gloss_frozen: Option<signex_types::corner::CornerMode>,
+    pub gloss_laid: std::collections::BTreeMap<Uuid, signex_types::corner::CornerMode>,
     pub joined: Vec<(Uuid, Uuid, u32)>,
     pub joined_lines: Vec<String>,
     pub bus: Option<BusRoute>,
@@ -255,7 +276,7 @@ impl Signex {
             if let Some(router) = session.router.as_mut() {
                 for leg in legs {
                     router.gloss.record(&leg, corner.mode);
-                    router.draft.add(leg);
+                    router.add_leg(leg);
                 }
                 router.refused = false;
                 router.joined.extend(joined.as_ref().map(|(join, _)| *join));
@@ -328,6 +349,7 @@ impl Signex {
             session.route = Some(style);
             session.router = Some(RouterState {
                 draft: RouteDraft::default(),
+                draft_gen: 0,
                 rules,
                 revision,
                 refused: false,
@@ -355,7 +377,8 @@ impl Signex {
                 points,
                 route,
                 draft: router.draft.clone(),
-                gloss: router.gloss.clone(),
+                gloss_frozen: router.gloss.frozen,
+                gloss_laid: router.gloss.laid.clone(),
                 joined: router.joined.clone(),
                 joined_lines: router.joined_lines.clone(),
                 bus: router.bus.clone(),
@@ -430,7 +453,12 @@ impl Signex {
                     session.note = None;
                     if let Some(router) = session.router.as_mut() {
                         router.draft = snap.draft;
-                        router.gloss = snap.gloss;
+                        router.bump_draft();
+                        router.gloss = RouteGlossState {
+                            frozen: snap.gloss_frozen,
+                            laid: snap.gloss_laid,
+                            cache: None,
+                        };
                         router.joined = snap.joined;
                         router.joined_lines = snap.joined_lines;
                         router.bus = snap.bus;
@@ -529,6 +557,7 @@ impl Signex {
             Ok(()) => {
                 if let Some(router) = self.drawn_router_mut() {
                     router.draft = RouteDraft::default();
+                    router.bump_draft();
                     router.gloss = RouteGlossState::default();
                     router.joined.clear();
                     // A pad that took the route's net is said in Messages
@@ -547,6 +576,7 @@ impl Signex {
             crate::diagnostics::log_warning(line.into_string());
             if let Some(router) = self.drawn_router_mut() {
                 router.draft = RouteDraft::default();
+                router.bump_draft();
                 router.gloss = RouteGlossState::default();
                 router.joined.clear();
                 router.joined_lines.clear();
@@ -738,14 +768,14 @@ impl Signex {
             let valid = router
                 .world_cache
                 .as_ref()
-                .is_some_and(|c| c.revision == revision && c.draft == router.draft);
+                .is_some_and(|c| c.revision == revision && c.draft_gen == router.draft_gen);
             if valid {
                 return None;
             }
             let index = route_index_for(engine.board(), &router.draft);
             Some(CachedRouteIndex {
                 revision,
-                draft: router.draft.clone(),
+                draft_gen: router.draft_gen,
                 index,
             })
         })();
@@ -844,7 +874,7 @@ impl Signex {
             }
         };
         out.aimed = draw::track_run(key.anchor, key.cursor, key.corner, style, Uuid::nil);
-        out.obstacles = blocked_obstacles(board, router, &out.aimed);
+        out.obstacles = blocked_obstacles(board, router, key.revision, &out.aimed);
         out.refused = Some(why);
         out
     }
@@ -951,6 +981,7 @@ impl Signex {
 pub(super) fn blocked_obstacles(
     board: &PcbBoard,
     router: &RouterState,
+    revision: u64,
     aimed: &[Segment],
 ) -> Vec<pcb_geom::Shape> {
     if aimed.is_empty() {
@@ -961,7 +992,7 @@ pub(super) fn blocked_obstacles(
     let index = match router
         .world_cache
         .as_ref()
-        .filter(|c| c.draft == router.draft)
+        .filter(|c| c.revision == revision && c.draft_gen == router.draft_gen)
     {
         Some(cached) => Arc::clone(&cached.index),
         None => route_index_for(board, &router.draft),
@@ -1030,7 +1061,7 @@ pub(super) fn route_on_revision(
     if let Some(cached) = router
         .world_cache
         .as_ref()
-        .filter(|c| c.revision == revision && c.draft == router.draft)
+        .filter(|c| c.revision == revision && c.draft_gen == router.draft_gen)
     {
         return route_leg_with_index(board, &router.draft, &cached.index, leg, &route, ids);
     }

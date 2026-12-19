@@ -16,7 +16,7 @@ use signex_engine::pcb::primitive_edit::{ViaEdit, edit_vias};
 use signex_engine::pcb::route::{
     GlossSkip, LegRequest, LoopRemoval, PadAt, PadEnd, RouteDraft, RouteGloss, RouteMode,
     RoutedLeg, SEARCH_BUDGET, copper_under, end_via, gloss_skip, join_pads, pad_end,
-    start_on_copper, via_pad_end,
+    route_index_for, start_on_copper, via_pad_end,
 };
 use signex_engine::pcb::{BoardCommand, BoardItem, BoardItemId};
 use signex_i18n::{Arg, Translatable, ids, t};
@@ -322,6 +322,7 @@ fn plan_single(
     style.layer = layer;
     let mut router = RouterState {
         draft: RouteDraft::default(),
+        draft_gen: 0,
         rules: rules.clone(),
         revision: 0,
         refused: false,
@@ -341,6 +342,23 @@ fn plan_single(
             style = style.with_class_width(board, classes);
         }
         let via = start_via.take();
+        if matches!(
+            tool,
+            BoardPlaceTool::InteractiveRouting
+        ) {
+            let valid = router
+                .world_cache
+                .as_ref()
+                .is_some_and(|c| c.revision == router.revision && c.draft_gen == router.draft_gen);
+            if !valid {
+                let index = route_index_for(board, &router.draft);
+                router.world_cache = Some(super::router::CachedRouteIndex {
+                    revision: router.revision,
+                    draft_gen: router.draft_gen,
+                    index,
+                });
+            }
+        }
         let legs = match tool {
             BoardPlaceTool::Track => track_leg(board, (anchor, to), &mut style, via, order)?,
             BoardPlaceTool::QuickRoute => vec![RoutedLeg {
@@ -355,7 +373,7 @@ fn plan_single(
             }
         };
         for leg in legs {
-            router.draft.add(leg);
+            router.add_leg(leg);
         }
         anchor = to;
     }

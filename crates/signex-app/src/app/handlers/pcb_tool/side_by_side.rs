@@ -69,6 +69,7 @@ impl Signex {
                     session.points = centre;
                     if let Some(router) = session.router.as_mut() {
                         router.draft = draft;
+                        router.bump_draft();
                         router.refused = false;
                     }
                 }
@@ -151,6 +152,7 @@ impl Signex {
             session.route = Some(track);
             session.router = Some(RouterState {
                 draft: RouteDraft::default(),
+                draft_gen: 0,
                 rules,
                 revision,
                 refused: false,
