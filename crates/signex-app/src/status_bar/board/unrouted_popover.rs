@@ -39,9 +39,10 @@ fn pad_label(i18n: &I18n, pad: &PadName) -> String {
     label.to_string()
 }
 
-/// The detail line of a net: its pad pairs, then the pour note.
-pub(super) fn net_detail(i18n: &I18n, net: &NetRow) -> String {
-    let pairs: Vec<String> = net
+/// The pad-pair summary line for `net` (with a `+N more` count when truncated
+/// past [`PAIRS_SHOWN`]).
+fn pairs_line(i18n: &I18n, net: &NetRow) -> String {
+    let mut pairs: Vec<String> = net
         .pairs
         .iter()
         .take(PAIRS_SHOWN)
@@ -55,8 +56,17 @@ pub(super) fn net_detail(i18n: &I18n, net: &NetRow) -> String {
             .to_string()
         })
         .collect();
-    // The line ends in an ellipsis where it outgrows the card.
-    let mut line = pairs.join(", ");
+    let hidden = net.pairs.len().saturating_sub(PAIRS_SHOWN);
+    if hidden > 0 {
+        pairs.push(format!("+{hidden} more"));
+    }
+    pairs.join(", ")
+}
+
+/// The detail line of a net: its pad pairs, then the pour note.
+#[cfg(test)]
+pub(super) fn net_detail(i18n: &I18n, net: &NetRow) -> String {
+    let mut line = pairs_line(i18n, net);
     if net.pour_will_connect {
         line.push(' ');
         line.push_str(&t!(i18n, ids::BOARD_STATUS_POUR_WILL_CONNECT).to_string());
@@ -108,13 +118,21 @@ pub(super) fn view<'a>(
                 ids::BOARD_STATUS_NET_CONNECTIONS,
                 "count" => net.pair_count()
             );
-            let first = row![name, caption(count, tokens)]
+            let mut first = row![name, caption(count, tokens)]
                 .spacing(bar_faces::POP_GAP)
                 .align_y(iced::Alignment::Center);
+            // Keep pour connectivity visible on the header row so long pair
+            // lists cannot clip it behind an ellipsis.
+            if net.pour_will_connect {
+                first = first.push(caption(
+                    t!(i18n, ids::BOARD_STATUS_POUR_WILL_CONNECT),
+                    tokens,
+                ));
+            }
             two_line_row(
                 glyph(Glyph::Ratsnest, ROW_GLYPH, warn),
                 first.boxed(),
-                detail(UserText::new(net_detail(i18n, net)), tokens),
+                detail(UserText::new(pairs_line(i18n, net)), tokens),
                 zoom_link(BoardPopoverEvent::NetZoomed(net.net), tokens, i18n),
             )
         })

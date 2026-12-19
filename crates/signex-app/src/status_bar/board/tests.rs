@@ -189,6 +189,16 @@ fn a_net_row_lists_its_pads_and_the_pour_note() {
     net.pour_will_connect = true;
     assert_eq!(line(&net), "C5-2 → C6-2, R2-2 → U1-4 · pour will connect");
     assert_eq!(net.pair_count(), 2);
+
+    let many = NetRow {
+        net: 4,
+        name: "CLK".into(),
+        pairs: (0..18)
+            .map(|i| (name("U1", &i.to_string()), name("U2", &i.to_string())))
+            .collect(),
+        pour_will_connect: false,
+    };
+    assert!(line(&many).ends_with("+2 more"), "{}", line(&many));
 }
 
 #[test]
