@@ -63,8 +63,12 @@ fn last_clear_point(
             from.y + (dy * t).round() as i64,
         )
     };
+    let step = walk.step.max(1) as f64;
     let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
     for _ in 0..BISECTIONS {
+        if ((lo * length) / step).floor() == ((hi * length) / step).floor() {
+            break;
+        }
         let mid = (lo + hi) / 2.0;
         if clear(world, walk, from, at(mid)) {
             lo = mid;
@@ -72,9 +76,15 @@ fn last_clear_point(
             hi = mid;
         }
     }
-    let step = walk.step.max(1) as f64;
-    let reached = ((lo * length) / step).floor() * step;
-    (reached > 0.0).then(|| at(reached / length))
+    let mut steps = ((lo * length) / step).floor() as i64;
+    while steps > 0 {
+        let stop = at((steps as f64 * step) / length);
+        if clear(world, walk, from, stop) {
+            return Some(stop);
+        }
+        steps -= 1;
+    }
+    None
 }
 
 /// Whether a track of the walk's width from `a` to `b` keeps the clearance.

@@ -224,3 +224,40 @@ fn mixed_mode_draft_still_checks_non_ignored_legs_and_shoved_tracks() {
         Err(RouteRefusal::Blocked)
     );
 }
+
+#[test]
+fn stop_at_first_obstacle_diagonal_snapped_end_is_clear() {
+    let board = board(
+        vec![pad(1, 0.0, 0.0, A), pad(2, 4.0, 4.0, B)],
+        Vec::new(),
+    );
+    let rules = DrcRules::for_board(&board, &[]).unwrap();
+    let clearance = |a: &CopperItem, b: &CopperItem| rules.clearance_between(a, b);
+    let route = RouteRules {
+        clearance: &clearance,
+        reach: rules.widest_clearance(),
+        corner: CornerRule {
+            mode: signex_types::corner::CornerMode::FreeAngle,
+            is_flipped: false,
+        },
+        mode: RouteMode::StopAtObstacle,
+        grid_mm: 0.25,
+        budget: SEARCH_BUDGET,
+    };
+    let leg = route_leg(
+        &board,
+        &RouteDraft::default(),
+        request((0.0, 0.0), (8.0, 8.0)),
+        &route,
+        Uuid::now_v7,
+    )
+    .expect("stops before diagonal obstacle");
+    let end = leg.stopped_at.expect("stopped short");
+    assert_eq!(leg.tracks.last().map(|t| t.end), Some(end));
+    let mut draft = RouteDraft::default();
+    draft.add(leg);
+    assert_eq!(
+        draft_fits(&board, &draft, &clearance, rules.widest_clearance()),
+        Ok(())
+    );
+}
