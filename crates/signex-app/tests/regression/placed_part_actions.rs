@@ -280,21 +280,49 @@ fn symbol_editor_paths(app: &Signex) -> Vec<PathBuf> {
         .collect()
 }
 
+fn open_component_row_ids(app: &Signex) -> Vec<Uuid> {
+    app.document_state
+        .row_drafts
+        .keys()
+        .map(|addr| addr.row_id.0)
+        .collect()
+}
+
 #[test]
 fn edit_symbol_opens_the_source_symbol_in_the_symbol_editor() {
     let f = fixture();
-    let path = symbol_file(&f);
+    let _path = symbol_file(&f);
     let mut app = placed_part(&f, "ZE1");
 
     request(&mut app, PlacedPartAction::EditSymbol);
 
-    assert_eq!(symbol_editor_paths(&app), vec![path]);
+    assert_eq!(open_component_row_ids(&app), vec![f.row_id]);
+}
+
+#[test]
+fn edit_symbol_resolves_row_linked_part_with_human_readable_lib_id() {
+    let f = fixture();
+    let _path = symbol_file(&f);
+    let mut app = placed_part(&f, "ZE_NAMED");
+    // Imported schematics store `LibraryName:PartName` in `lib_id` while
+    // linking the component row through `library_id` + `row_id`.
+    let mut d = doc(&app).clone();
+    d.symbols[0].lib_id = "HV_CONTROL_BOARD:SFM-105-01-L-D".to_string();
+    app.document_state
+        .active_engine_mut()
+        .unwrap()
+        .set_document(d);
+    select_first(&mut app);
+
+    request(&mut app, PlacedPartAction::EditSymbol);
+
+    assert_eq!(open_component_row_ids(&app), vec![f.row_id]);
 }
 
 #[test]
 fn edit_symbol_through_its_command_id_opens_the_same_tab() {
     let f = fixture();
-    let path = symbol_file(&f);
+    let _path = symbol_file(&f);
     let mut app = placed_part(&f, "ZE2");
 
     settle(
@@ -305,7 +333,7 @@ fn edit_symbol_through_its_command_id_opens_the_same_tab() {
         })),
     );
 
-    assert_eq!(symbol_editor_paths(&app), vec![path]);
+    assert_eq!(open_component_row_ids(&app), vec![f.row_id]);
 }
 
 #[test]
@@ -319,6 +347,7 @@ fn edit_symbol_with_its_library_closed_says_to_open_it() {
 
     assert!(logged(&["Open the library of ZE3 to edit its symbol"]));
     assert!(symbol_editor_paths(&app).is_empty());
+    assert!(open_component_row_ids(&app).is_empty());
 }
 
 #[test]
@@ -332,6 +361,10 @@ fn saving_the_edited_symbol_makes_the_placed_part_drift_so_the_update_flow_offer
     assert!(!app.library.drift.is_drifted(&sheet, &lib_id));
 
     request(&mut app, PlacedPartAction::EditSymbol);
+    settle(
+        &mut app,
+        Message::Library(LibraryMessage::OpenPrimitiveEditor { path: path.clone() }),
+    );
     let editor = app.document_state.symbol_editors.get_mut(&path).unwrap();
     let mut pin = SymbolPin::new("4", "P4");
     pin.position = [0.0, 15.24];
