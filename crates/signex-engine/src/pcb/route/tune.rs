@@ -145,7 +145,8 @@ pub fn tune_nets(
             Err(
                 why @ (TuneRefusal::LongEnough { .. }
                 | TuneRefusal::TooLittle { .. }
-                | TuneRefusal::Locked(_)),
+                | TuneRefusal::Locked(_)
+                | TuneRefusal::NoTrack),
             ) => {
                 skipped.push((net, why));
                 continue;
@@ -219,14 +220,17 @@ pub fn tune_length(
             least_mm: pcb_geom::nm_to_mm(2 * lowest),
         });
     }
-    let bumps = (extra + 2 * amplitude - 1) / (2 * amplitude);
-    let bumps = bumps.min(extra / (2 * lowest)).max(1);
-    let bumps = usize::try_from(bumps).map_err(|_| Unrepresentable)?;
-    if bumps > accordion_room(length, pitch) {
+    let min_bumps = ((extra + 2 * amplitude - 1) / (2 * amplitude))
+        .min(extra / (2 * lowest))
+        .max(1);
+    let min_bumps = usize::try_from(min_bumps).map_err(|_| Unrepresentable)?;
+    let room = accordion_room(length, pitch);
+    if min_bumps > room {
         return Err(TuneRefusal::TooShort);
     }
-    let twice = 2 * bumps as i64;
-    let height = (extra + twice - 1) / twice;
+    let max_bumps = usize::try_from(extra / (2 * lowest))
+        .unwrap_or(room)
+        .min(room);
     let world = RouteWorld::with_reach(board, meander.clearance, meander.reach);
     let radius = (nm(segment.width)? / 2).abs();
     let layers = layer_mask(std::iter::once(segment.layer.as_str()));
@@ -241,11 +245,25 @@ pub fn tune_length(
             ))
         })
     };
-    let corners = [true, false]
-        .into_iter()
-        .filter_map(|left| accordion(a, b, bumps, height, pitch, left))
-        .find(|corners| is_clear(corners.as_slice()))
-        .ok_or(TuneRefusal::Blocked)?;
+    let mut last_height = i64::MAX;
+    let mut found = None;
+    for bumps in min_bumps..=max_bumps {
+        let twice = 2 * bumps as i64;
+        let height = (extra + twice - 1) / twice;
+        if height >= last_height {
+            continue;
+        }
+        last_height = height;
+        if let Some(corners) = [true, false]
+            .into_iter()
+            .filter_map(|left| accordion(a, b, bumps, height, pitch, left))
+            .find(|corners| is_clear(corners.as_slice()))
+        {
+            found = Some(corners);
+            break;
+        }
+    }
+    let corners = found.ok_or(TuneRefusal::Blocked)?;
     let last = corners.len() - 1;
     let point = |i: usize, p: PointNm| match i {
         0 => segment.start,

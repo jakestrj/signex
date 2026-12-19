@@ -203,3 +203,46 @@ fn tuning_counts_via_barrel_z_length() {
         other => panic!("expected LongEnough, got {other:?}"),
     }
 }
+
+#[test]
+fn tune_nets_skips_a_net_with_no_tracks() {
+    let board = tuning_board();
+    let rules = DrcRules::for_board(&board, &[]).unwrap();
+    let clearance = |a: &CopperItem, b: &CopperItem| rules.clearance_between(a, b);
+    let meander = Meander {
+        clearance: &clearance,
+        reach: rules.widest_clearance(),
+        pitch_mm: 1.0,
+        amplitude_mm: 3.0,
+    };
+    let tuned = tune_nets(&board, &[99, 1], 26.0, &meander, Uuid::now_v7).expect("net 1 tuned");
+    assert_eq!(tuned.skipped, vec![(99, TuneRefusal::NoTrack)]);
+    let mut engine = BoardEngine::new(board, 1);
+    engine.execute_batch(tuned.commands).unwrap();
+    let length = net_routed_length_mm(engine.board(), 1).unwrap();
+    assert!((length - 26.0).abs() < 1.0e-3, "net length {length}");
+}
+
+#[test]
+fn tune_length_retries_with_more_lower_bumps_when_tall_bump_is_blocked() {
+    // Net A's 20 mm track along y = 0; net B rails at y = ±2.0 mm leave room
+    // for 1.5 mm bumps (2 bumps add 6 mm) but block the default 1-bump 3 mm
+    // tall meander.
+    let board = board(
+        Vec::new(),
+        vec![
+            track(TRACK, (0.0, 0.0), (20.0, 0.0), 1),
+            track(12, (0.0, 2.0), (20.0, 2.0), 2),
+            track(13, (0.0, -2.0), (20.0, -2.0), 2),
+        ],
+    );
+    let rules = DrcRules::for_board(&board, &[]).unwrap();
+    let commands = tune(&board, &rules, 26.0).expect("fits with lower bumps");
+    let mut engine = BoardEngine::new(board, 1);
+    engine.execute_batch(commands).unwrap();
+    let tuned = engine.board();
+    let length = net_routed_length_mm(tuned, 1).unwrap();
+    assert!((length - 26.0).abs() < 1.0e-3, "net length {length}");
+    let report = signex_drc::run(tuned, &rules);
+    assert!(report.is_clean(), "{:?}", report.violations);
+}
