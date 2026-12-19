@@ -172,3 +172,20 @@ fn walk_step_zero_or_negative_returns_none() {
         );
     }
 }
+
+#[test]
+fn joins_45_at_most_uses_exact_vector_angle() {
+    let here = PointNm::ORIGIN;
+    let check = |along, dx, dy| super::search::joins_45_at_most(along, here, &[here, PointNm::new(dx, dy)]);
+    // Exact 45° turn is allowed; ~89.9999° near-vertical leg must be rejected
+    // (signum() previously collapsed (1, 1_000_000) to (1, 1)).
+    assert!(check((1, 0), 1_000_000, 1_000_000));
+    assert!(!check((1, 0), 1, 1_000_000));
+    // From diagonal (1, -1), (1_000_000, -1) is slightly under 45° (allowed),
+    // while (1_000_000, 1) is slightly over 45° (rejected).
+    assert!(check((1, -1), 1_000_000, -1));
+    assert!(!check((1, -1), 1_000_000, 1));
+    // Reverse/perpendicular turns are rejected.
+    assert!(!check((1, 0), 0, 1_000_000));
+    assert!(!check((1, 0), -1_000_000, 0));
+}

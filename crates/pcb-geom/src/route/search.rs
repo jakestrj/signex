@@ -444,11 +444,24 @@ fn turns_45_at_most(along: (i64, i64), next: (i64, i64)) -> bool {
 }
 
 /// Whether the path `tail` (starting at `here`) leaves `here` turning 45°
-/// at most from a run going `along`.
-fn joins_45_at_most(along: (i64, i64), here: PointNm, tail: &[PointNm]) -> bool {
+/// at most from a run going `along`. Uses exact integer vector angle
+/// (`dot > 0 && 2 * dot^2 >= |along|^2 * |d|^2`) rather than `signum()` so
+/// near-axis legs produced by `LEG_TOLERANCE_MM` are classified accurately.
+pub(super) fn joins_45_at_most(along: (i64, i64), here: PointNm, tail: &[PointNm]) -> bool {
     tail.get(1).is_none_or(|&next| {
         let d = next.minus(here);
-        turns_45_at_most(along, (d.x.signum(), d.y.signum()))
+        if d == PointNm::ORIGIN {
+            return true;
+        }
+        let (ax, ay) = (i128::from(along.0), i128::from(along.1));
+        let (dx, dy) = (i128::from(d.x), i128::from(d.y));
+        let dot = ax * dx + ay * dy;
+        if dot <= 0 {
+            return false;
+        }
+        let len_a_sq = ax * ax + ay * ay;
+        let len_d_sq = dx * dx + dy * dy;
+        2 * dot * dot >= len_a_sq * len_d_sq
     })
 }
 
